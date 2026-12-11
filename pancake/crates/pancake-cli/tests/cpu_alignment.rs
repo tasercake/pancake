@@ -1,15 +1,15 @@
-//! CLI alignment correction and reported geometry contracts.
+//! CLI automatic alignment and reported geometry contracts.
 
 use std::error::Error;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-/// Frame checking uses the actual stack alignment mode and committed shift.
+/// Frame checking uses the actual stack alignment mode.
 /// # Errors
 /// Returns a rejected bracket or a mismatch between the planned and previewed framing.
 #[test]
-fn frame_check_respects_alignment_off_and_manual_shift() -> Result<(), Box<dyn Error>> {
+fn frame_check_respects_alignment_off() -> Result<(), Box<dyn Error>> {
     let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../assets/quickstart");
     let report = Command::new(env!("CARGO_BIN_EXE_pancake-cli"))
         .args([
@@ -17,8 +17,6 @@ fn frame_check_respects_alignment_off_and_manual_shift() -> Result<(), Box<dyn E
             "--check-frames",
             "--alignment-mode",
             "off",
-            "--alignment-correction",
-            "2,12,0",
             "--keep-order",
             "--input",
         ])
@@ -29,7 +27,7 @@ fn frame_check_respects_alignment_off_and_manual_shift() -> Result<(), Box<dyn E
         return Err(String::from_utf8_lossy(&report.stderr).into_owned().into());
     }
     let report: serde_json::Value = serde_json::from_slice(&report.stdout)?;
-    let crop = serde_json::to_value([12_i32, 0_i32, 180_i32, 128_i32])?;
+    let crop = serde_json::to_value([0_i32, 0_i32, 192_i32, 128_i32])?;
     if report
         .pointer("/frames/0/status")
         .and_then(serde_json::Value::as_str)
@@ -37,7 +35,7 @@ fn frame_check_respects_alignment_off_and_manual_shift() -> Result<(), Box<dyn E
         || report
             .pointer("/frames/1/status")
             .and_then(serde_json::Value::as_str)
-            != Some("corrected")
+            != Some("off")
         || report.pointer("/crop") != Some(&crop)
     {
         return Err(format!("Unexpected framing with alignment off: {report}").into());
@@ -102,57 +100,29 @@ fn stack_events_publish_monotone_work_across_overlapping_slabs() -> Result<(), B
     Ok(())
 }
 
-/// Apply a signed shift to exactly the selected source in the published report.
+/// The stacking and project entry points omit raw shift commands.
 /// # Errors
-/// Returns an execution or geometry mismatch.
+/// Returns a command, UTF-8, or unexpected manual alignment option error.
 #[test]
-fn manual_shift_moves_only_the_selected_original() -> Result<(), Box<dyn Error>> {
-    let folder = tempfile::tempdir()?;
-    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../assets/quickstart");
-    let output = folder.path().join("corrected.tif");
-    let result = Command::new(env!("CARGO_BIN_EXE_pancake-cli"))
-        .args([
-            "--cpu",
-            "--alignment-mode",
-            "off",
-            "--keep-order",
-            "--json",
-            "--registration-report",
-            "--auto-crop",
-        ])
-        .args(["--alignment-correction", "2,3.5,-2"])
-        .arg("--input")
-        .arg(samples.join("focus-near.png"))
-        .arg(samples.join("focus-far.png"))
-        .arg("--output")
-        .arg(&output)
-        .output()?;
-    if !result.status.success() {
-        return Err(String::from_utf8_lossy(&result.stderr).into_owned().into());
-    }
-    let report: serde_json::Value = serde_json::from_slice(&result.stdout)?;
-    let frames = report
-        .pointer("/registration/frames")
-        .and_then(serde_json::Value::as_array);
-    let Some([first, corrected]) = frames.map(Vec::as_slice) else {
-        return Err(format!("Missing corrected bracket in {report}.").into());
-    };
-    let expected: [[f64; 3]; 2] = [[1.0, 0.0, -3.5], [0.0, 1.0, 2.0]];
-    if first.pointer("/status") != Some(&serde_json::json!("off"))
-        || corrected.pointer("/status") != Some(&serde_json::json!("corrected"))
-        || corrected.pointer("/transform") != Some(&serde_json::json!(expected))
-        || !output.exists()
-    {
-        return Err(format!("The selected correction did not own the result: {report}.").into());
+fn manual_alignment_is_unavailable() -> Result<(), Box<dyn Error>> {
+    for args in [&["--help"][..], &["project", "run", "--help"][..]] {
+        let result = Command::new(env!("CARGO_BIN_EXE_pancake-cli"))
+            .args(args)
+            .output()?;
+        if !result.status.success()
+            || String::from_utf8(result.stdout)?.contains("--alignment-correction")
+        {
+            return Err("The command still exposes a manual alignment override.".into());
+        }
     }
     Ok(())
 }
 
-/// Correct a saved stack without reevaluating its fit or admitting a changed original.
+/// Replay a saved stack without reevaluating its fit or admitting a changed original.
 /// # Errors
 /// Returns a process, file, or frozen-source verification mismatch.
 #[test]
-fn saved_variant_shift_preserves_the_archive_and_verifies_originals() -> Result<(), Box<dyn Error>>
+fn saved_variant_replay_preserves_the_archive_and_verifies_originals() -> Result<(), Box<dyn Error>>
 {
     let folder = tempfile::tempdir()?;
     let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../assets/quickstart");
@@ -194,13 +164,7 @@ fn saved_variant_shift_preserves_the_archive_and_verifies_originals() -> Result<
         cli()
             .args(["project", "run"])
             .arg(&workfile)
-            .args([
-                "--variant",
-                variant,
-                "--cpu",
-                "--alignment-correction",
-                "2,3,1",
-            ])
+            .args(["--variant", variant, "--cpu"])
             .arg("--output")
             .arg(destination)
             .output()
@@ -209,8 +173,8 @@ fn saved_variant_shift_preserves_the_archive_and_verifies_originals() -> Result<
     if !result.status.success() {
         return Err(String::from_utf8_lossy(&result.stderr).into_owned().into());
     }
-    if fs::read(&workfile)? != before || fs::read(&corrected)? == fs::read(&baseline)? {
-        return Err("The correction changed the archive or kept identical output pixels.".into());
+    if fs::read(&workfile)? != before || fs::read(&corrected)? != fs::read(&baseline)? {
+        return Err("Replay changed the archive or produced different pixels.".into());
     }
     let _replaced = fs::copy(&near, &far)?;
     let invalid_output = folder.path().join("invalid.tif");
@@ -219,7 +183,7 @@ fn saved_variant_shift_preserves_the_archive_and_verifies_originals() -> Result<
         || invalid_output.exists()
         || !String::from_utf8_lossy(&failed.stderr).contains("differs from the original")
     {
-        return Err("The saved-variant shift accepted changed original bytes.".into());
+        return Err("The saved-variant replay accepted changed original bytes.".into());
     }
     Ok(())
 }

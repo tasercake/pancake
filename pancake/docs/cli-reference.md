@@ -115,9 +115,6 @@ Alignment:
       --alignment-region <PERCENTAGES>
           Restrict alignment to left,top,right,bottom percentages of the first frame
 
-      --alignment-correction <FRAME,DX,DY>
-          Move an included frame right and down by signed pixel offsets
-
       --scale-factor <FACTOR>
           Registration downsampling factor. Range: 1–128. Default: 6.
 
@@ -939,9 +936,6 @@ Options:
 
       --variant <VARIANT>
           Name of a saved result to rebuild
-
-      --alignment-correction <FRAME,DX,DY>
-          Move one included source in the variant's saved geometry
 
       --cpu
           Use the CPU on this machine

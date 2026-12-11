@@ -134,6 +134,8 @@ pub(super) enum Receipt {
     },
     /// The browser received a download request with this name.
     Requested(String),
+    /// The photographer verified completion in the Downloads list.
+    Downloaded(String),
 }
 
 impl Receipt {
@@ -142,6 +144,7 @@ impl Receipt {
         match self {
             Self::Saved { name, .. } => format!("Saved {name}"),
             Self::Requested(name) => format!("Download requested for {name}"),
+            Self::Downloaded(name) => format!("Download confirmed · {name}"),
         }
     }
 }
@@ -218,8 +221,6 @@ impl PhotoRecipe {
 enum Scope {
     /// Keep the same result available for another artifact.
     Selected,
-    /// Walk the snapshot of retained results selected by Export all.
-    All,
     /// Export the affected fused images before resuming the requested action.
     Leave,
 }
@@ -234,8 +235,8 @@ struct Sequence {
     /// Whether a transition is waiting for the fused images.
     scope: Scope,
     /// Pending explicit consent to advance after an unconfirmed download.
-    awaiting_download: bool,
-    /// Downloads the user has acknowledged during this leave or all sequence.
+    awaiting_download: Option<Kind>,
+    /// Downloads the user has acknowledged during this sequence.
     acknowledged: BTreeSet<usize>,
 }
 
@@ -352,12 +353,19 @@ impl Jobs {
             return Ok(());
         }
         if ordinal == -2_i32 {
-            return self.open_sequence(window, (0..self.results.len()).collect(), Scope::All);
+            let items = self
+                .results
+                .iter()
+                .enumerate()
+                .map(|(index, entry)| batch::Item {
+                    photo: shared::project_photo(0, index, &entry.name, &entry.first_source),
+                    result: entry.generation.id,
+                })
+                .collect();
+            return self.open_batch_delivery(window, items);
         }
         let selected = if ordinal == -1_i32 {
             Self::selection(window, "selected-result")?
-                .or(self.preferred_result)
-                .or_else(|| self.results.len().checked_sub(1))
         } else {
             Some(usize::try_from(ordinal)?)
         };
@@ -406,8 +414,7 @@ impl Jobs {
         let base = self
             .results
             .iter()
-            .enumerate()
-            .find(|(_, result)| result.generation.id == snapshot.document);
+            .find(|result| result.generation.id == snapshot.document);
         let (title, stem) = base.map_or_else(
             || {
                 snapshot.project_name.as_ref().map_or_else(
@@ -422,18 +429,12 @@ impl Jobs {
                     },
                 )
             },
-            |(index, result)| {
-                let name = result.generation.label.as_str();
-                let source = result
-                    .generation
-                    .originals
-                    .first()
-                    .map_or_else(|| Path::new("pancake"), |file| file.path.as_path());
+            |result| {
                 (
-                    format!("{} · {label}", shared::result_label(name, index)),
+                    format!("{} · {label}", result.name),
                     format!(
                         "{}-retouch-r{}",
-                        shared::suggest_stem(source, name, index),
+                        shared::render_stem(&result.first_source, &result.name),
                         snapshot.revision
                     ),
                 )
@@ -497,7 +498,7 @@ impl Jobs {
             total: results.len(),
             results,
             scope,
-            awaiting_download: false,
+            awaiting_download: None,
             acknowledged: BTreeSet::new(),
         }));
         self.show_delivery_result(window)?;
@@ -522,17 +523,7 @@ impl Jobs {
             "delivery-preview-target",
             &result.generation.id.to_string(),
         )?;
-        let label = result.generation.label.as_str();
-        let source = result
-            .generation
-            .originals
-            .first()
-            .map_or_else(|| Path::new("pancake"), |source| source.path.as_path());
-        text(
-            window,
-            "delivery-title",
-            &shared::result_label(label, index),
-        )?;
+        text(window, "delivery-title", &result.name)?;
         let geometry = result.geometry;
         let crop =
             if geometry.width == geometry.base_width && geometry.height == geometry.base_height {
@@ -548,7 +539,7 @@ impl Jobs {
         text(
             window,
             "delivery-name",
-            &shared::suggest_stem(source, label, index),
+            &shared::render_stem(&result.first_source, &result.name),
         )?;
         window.set_property("delivery-has-profile", result.embedded_profile.into())?;
         let queue = if sequence.total > 1 {
@@ -745,7 +736,7 @@ impl Jobs {
                 if !available {
                     return Err("This result does not have the selected artifact.".into());
                 }
-                sequence.awaiting_download = false;
+                sequence.awaiting_download = None;
                 Ok((
                     Output::Stack { index, artifact },
                     json!({
@@ -894,7 +885,7 @@ impl Jobs {
     ) -> UiResult<Next> {
         let confirmed = match receipt {
             Receipt::Saved { id, .. } => Some(id),
-            Receipt::Requested(_) => None,
+            Receipt::Requested(_) | Receipt::Downloaded(_) => None,
         };
         match output {
             Output::Batch(artifact) => {
@@ -911,10 +902,8 @@ impl Jobs {
                     self.remember_recipe(host, artifact)?;
                     return self.advance_delivery(window);
                 }
-                if let Some(Target::Stack(sequence)) = self.delivery.target.as_mut()
-                    && sequence.scope != Scope::Selected
-                {
-                    sequence.awaiting_download = true;
+                if let Some(Target::Stack(sequence)) = self.delivery.target.as_mut() {
+                    sequence.awaiting_download = Some(kind);
                     window.set_property("delivery-can-acknowledge", true.into())?;
                 }
             }
@@ -989,15 +978,41 @@ impl Jobs {
     pub(in crate::browser::session) fn acknowledge_delivery(
         &mut self,
         window: &ComponentInstance,
+        host: &Function,
     ) -> UiResult<Next> {
         match self.delivery.target.as_mut() {
-            Some(Target::Stack(sequence)) if sequence.awaiting_download => {
-                sequence.awaiting_download = false;
+            Some(Target::Stack(sequence)) if sequence.awaiting_download.is_some() => {
+                let kind = sequence
+                    .awaiting_download
+                    .take()
+                    .ok_or("No requested download.")?;
                 if let Some(index) = sequence.results.front() {
                     let _new = sequence.acknowledged.insert(*index);
+                    if let Some(result) = self.results.get_mut(*index) {
+                        result.confirm_download(kind);
+                    }
                 }
                 window.set_property("delivery-can-acknowledge", false.into())?;
+                self.refresh_delivery_receipts(window)?;
+                self.notify_unsaved(host)?;
                 self.advance_delivery(window)
+            }
+            Some(Target::Batch(sequence)) if !sequence.requested.is_empty() => {
+                let requested = std::mem::take(&mut sequence.requested);
+                for result in &mut self.results {
+                    if requested.contains(&result.generation.id) {
+                        result.confirm_download(Kind::Image);
+                    }
+                }
+                window.set_property("delivery-can-acknowledge", false.into())?;
+                text(
+                    window,
+                    "delivery-status",
+                    &format!("Confirmed {} downloads.", requested.len()),
+                )?;
+                self.refresh_delivery_receipts(window)?;
+                self.notify_unsaved(host)?;
+                Ok(Next::Stay)
             }
             Some(Target::Edit {
                 awaiting_download, ..
@@ -1141,7 +1156,7 @@ impl Jobs {
             .flat_map(|result| result.receipts.values().flatten())
             .filter_map(|receipt| match receipt {
                 Receipt::Saved { id, .. } => Some(*id),
-                Receipt::Requested(_) => None,
+                Receipt::Requested(_) | Receipt::Downloaded(_) => None,
             })
     }
 }
@@ -1152,15 +1167,27 @@ impl Retained {
         self.receipts.get(&Kind::Image).is_some_and(|receipts| {
             receipts
                 .iter()
-                .any(|receipt| matches!(receipt, Receipt::Saved { .. }))
+                .any(|receipt| matches!(receipt, Receipt::Saved { .. } | Receipt::Downloaded(_)))
         })
     }
 
     /// Retain actual copies and one pending download receipt per artifact.
     fn record(&mut self, artifact: Kind, receipt: Receipt) {
         let receipts = self.receipts.entry(artifact).or_default();
-        receipts.retain(|prior| matches!(prior, Receipt::Saved { .. }));
+        receipts.retain(|prior| matches!(prior, Receipt::Saved { .. } | Receipt::Downloaded(_)));
         receipts.push(receipt);
+    }
+
+    /// Keep a photographer-confirmed download on the exact requested artifact.
+    fn confirm_download(&mut self, artifact: Kind) {
+        if let Some(receipt) = self
+            .receipts
+            .get_mut(&artifact)
+            .and_then(|copies| copies.last_mut())
+            && let Receipt::Requested(name) = receipt
+        {
+            *receipt = Receipt::Downloaded(std::mem::take(name));
+        }
     }
 
     /// A confirmed replacement retires only matching physical-file receipts.

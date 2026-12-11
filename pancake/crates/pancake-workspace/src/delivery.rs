@@ -18,6 +18,8 @@ mod catalog;
 /// Leave room for the field's fixed suffix and filesystem collision suffixes.
 const MAX_STEM_BYTES: usize = 220;
 
+pub use pancake::result_export::{render_stem, suggest_stem};
+
 /// One validated file choice captured from the shared export sheet.
 #[derive(Clone, Debug)]
 pub struct Draft<Output = Artifact> {
@@ -33,8 +35,8 @@ pub type RetouchDraft = Draft<RetouchArtifact>;
 /// One finished queue entry frozen to its retained project variant.
 #[derive(Clone, Debug)]
 pub struct BatchPhoto {
-    /// Durable queue entry.
-    pub job: u32,
+    /// Durable queue entry when exporting from Batch.
+    pub job: Option<u32>,
     /// Project owning this render, including closed tabs.
     pub project: u32,
     /// Exact successfully rendered variant.
@@ -59,17 +61,28 @@ pub fn batch_photos(batch: &Batch) -> Vec<BatchPhoto> {
             let project = &batch.tab(entry.project).ok()?.document;
             let result = project.variants.get(variant)?;
             let _backing = result.backing.as_ref()?;
-            let name = segment(&project.name.to_lowercase(), 128);
-            let stem = if name.is_empty() { "stack" } else { &name };
+            let source = result.recipe.included_paths().next()?;
             Some(BatchPhoto {
-                job: entry.id,
+                job: Some(entry.id),
                 project: entry.project,
                 variant,
                 label: format!("{} · Job {}", project.name, entry.id),
-                stem: format!("{stem}-job-{:02}", entry.id),
+                stem: pancake::result_export::batch_render_stem(source, &result.name, entry.id),
             })
         })
         .collect()
+}
+
+/// Bind a finished render in the active project to its filename and variant.
+#[must_use]
+pub fn project_photo(project: u32, variant: usize, name: &str, first_source: &Path) -> BatchPhoto {
+    BatchPhoto {
+        job: None,
+        project,
+        variant,
+        label: name.to_owned(),
+        stem: render_stem(first_source, name),
+    }
 }
 
 /// Resolve the one photographic recipe applied to the selected batch.
@@ -340,49 +353,6 @@ fn reserved_name(stem: &str) -> bool {
     })
 }
 
-/// Identify a retained result even when several runs use the same method.
-#[must_use]
-pub fn result_label(method: &str, index: usize) -> String {
-    format!("{method} · {:02}", index.saturating_add(1))
-}
-
-/// Suggest a portable, capture-derived filename stem for a result.
-#[must_use]
-pub fn suggest_stem(source: &Path, method: &str, index: usize) -> String {
-    let source = segment(
-        source
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .unwrap_or_default(),
-        128,
-    );
-    let method = segment(&method.to_lowercase(), 48);
-    let source = if source.is_empty() {
-        "pancake"
-    } else {
-        &source
-    };
-    let method = if method.is_empty() { "stack" } else { &method };
-    format!("{source}-{method}-{:02}", index.saturating_add(1))
-}
-
-/// Keep names readable while reserving a bounded byte budget per segment.
-fn segment(label: &str, bytes: usize) -> String {
-    let mut value = String::new();
-    for character in label.chars() {
-        if character.is_alphanumeric() || character == '_' {
-            if value.len().saturating_add(character.len_utf8()) > bytes {
-                break;
-            }
-            value.push(character);
-        } else if !value.is_empty() && !value.ends_with('-') && value.len() < bytes {
-            value.push('-');
-        }
-    }
-    value.truncate(value.trim_end_matches('-').len());
-    value
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -394,7 +364,7 @@ mod tests {
     use slint_interpreter::Value;
 
     use super::{
-        UiResult, build_draft, build_retouch_draft, photo_options, result_label, suggest_stem,
+        UiResult, build_draft, build_retouch_draft, photo_options, render_stem, suggest_stem,
     };
 
     /// A second stack from the same source still has a separate result identity.
@@ -403,8 +373,10 @@ mod tests {
     #[test]
     fn names_distinguish_repeated_results() -> UiResult {
         let source = Path::new("capture/My specimen 007.tiff");
-        if result_label("Parfait", 0) != "Parfait · 01"
-            || result_label("Parfait", 1) != "Parfait · 02"
+        if render_stem(source, "2026-12-11 09:30:00.123 UTC")
+            != "My-specimen-007-2026-12-11-09-30-00-123-UTC"
+            || render_stem(source, "2026-12-11 09:30:00.124 UTC")
+                == render_stem(source, "2026-12-11 09:30:00.123 UTC")
             || suggest_stem(source, "Parfait", 1) != "My-specimen-007-parfait-02"
         {
             return Err("A repeated result lost its distinct capture and run label.".into());

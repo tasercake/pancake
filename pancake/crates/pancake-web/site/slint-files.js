@@ -18,7 +18,6 @@ export function mountFiles(root, receive) {
     const retouchSources = new Map();
     let nextId = 0;
     let recent = [];
-    let preparedRecent;
     let folderMode = "files";
     let stackDatabase;
     let stackWrites = Promise.resolve();
@@ -74,6 +73,19 @@ export function mountFiles(root, receive) {
 
     const sampleReply = (reply, pixels) => receive({ type: "sample", reply }, pixels);
 
+    // File inputs can omit handles. Compare exact bytes in bounded chunks only for
+    // matching file metadata, keeping different files that share a basename.
+    async function sameFileBytes(left, right) {
+        if (left.size !== right.size || left.lastModified !== right.lastModified) return false;
+        const chunk = 1024 * 1024;
+        for (let offset = 0; offset < left.size; offset += chunk) {
+            const [a, b] = await Promise.all([left, right].map(async file =>
+                new Uint8Array(await file.slice(offset, offset + chunk).arrayBuffer())));
+            if (!a.every((byte, index) => byte === b[index])) return false;
+        }
+        return true;
+    }
+
     async function importFiles(picked, type = "files", details = {}) {
         if (picked.length > contract.import_limit) throw new Error("The selection has too many files.");
         const candidates = new Map();
@@ -98,8 +110,18 @@ export function mountFiles(root, receive) {
                         }
                     }
                 }
+                if (!matched && !sample) {
+                    for (const other of named) {
+                        if (other.sample || other.path !== path || (other.handle && handle)) continue;
+                        if (await sameFileBytes(file, other.file)) {
+                            matched = other;
+                            if (!other.handle && handle) other.handle = handle;
+                            break;
+                        }
+                    }
+                }
                 if (!matched) {
-                    matched = { id: ++nextId, file, handle, sample };
+                    matched = { id: ++nextId, file, path, handle, sample };
                     records.set(matched.id, matched);
                     created.push(matched.id);
                     named.push(matched);
@@ -157,40 +179,6 @@ export function mountFiles(root, receive) {
         const admitted = mode === "relink-files" ? picked : await skipExports(picked, folder ?? { exports: 0 });
         if (!admitted.length && !leaves && !folder) throw new Error("The selected folder has no supported images.");
         if (await importFiles(admitted, mode, { leaves, folder }) && mode === "files") await rememberFolder(handle);
-    }
-
-    // Permission needs the Export and continue gesture, before asynchronous delivery.
-    async function prepareRecent(id, index) {
-        const request = { id, handle: recent[index] };
-        preparedRecent = request;
-        try {
-            if (!request.handle) throw new Error("The recent folder is unavailable.");
-            if (await request.handle.requestPermission({ mode: "read" }) !== "granted") {
-                throw new Error("Permission to read this folder was declined.");
-            }
-            if (preparedRecent === request) receive({ type: "delivery", reply: { stage: "folder-ready", id } });
-        } catch (error) {
-            await Promise.resolve();
-            if (preparedRecent !== request) return;
-            preparedRecent = null;
-            receive({ type: "delivery", reply: { stage: "folder-error", id, message: diagnostic(error) } });
-        }
-    }
-
-    function forgetPrepared(id) {
-        if (preparedRecent?.id === id) preparedRecent = null;
-    }
-
-    async function openPreparedFolder(id) {
-        try {
-            const handle = preparedRecent?.id === id ? preparedRecent.handle : null;
-            forgetPrepared(id);
-            if (!handle) throw new Error("The authorized recent folder is unavailable.");
-            await acceptFolder(handle);
-        } catch (error) {
-            await Promise.resolve();
-            fileError(error);
-        }
     }
 
     function cancelSample() {
@@ -426,7 +414,7 @@ export function mountFiles(root, receive) {
     }
 
     return {
-        openFiles, openFolder, prepareRecent, forgetPrepared, openPreparedFolder,
+        openFiles, openFolder,
         samples, openSample, cancelSample, clearHistory, file, chooseDestination, protectSources, retain, rememberExport,
         protectRetouchSource, clearRetouchSources: () => retouchSources.clear(),
         restoreStackSession, storeStackSession, optionalFile: id => records.get(id)?.file ?? null,

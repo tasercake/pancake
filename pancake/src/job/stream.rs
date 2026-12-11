@@ -744,7 +744,12 @@ impl<Load: AsyncFnMut(usize) -> Result<Original, String>> Originals<'_, Load> {
                 } else if let Some(staged) = self.staged.take(index) {
                     Original::Rgb(staged)
                 } else {
-                    (self.frames.load)(index).await?
+                    (self.frames.load)(index)
+                        .await
+                        .map_err(|message| JobError::Unreadable {
+                            frame: index,
+                            message,
+                        })?
                 };
                 self.grayscale_array &= image.is_grayscale_array();
                 let image = self

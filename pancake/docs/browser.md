@@ -22,7 +22,7 @@ and windows.
 1. Click **Open files…** or **Open folder…**, or drop images or one folder
    into the viewer. Folder imports skip subfolders and exports recognized by
    this browser profile. Use **Import bracket folders…** to load subfolders
-   as separate stacks. Pick or drop an image directly to include it even if
+   as separate stacks. A folder opens a separate bracket if the current tab has work. Pick or drop an image directly to include it even if
    you exported it earlier. The empty viewer shows a gallery of sample focus stacks
    with a photo, frame count, and resolution for each. Select a card to
    download the frames and open the stack in capture order. To open another
@@ -47,13 +47,15 @@ and windows.
 4. Open **Export** for the named result. Review the artifact preview, filename, and
    effective precision, then export. If your browser offers a save picker,
    choose the destination there. Otherwise Pancake requests a download with
-   the proposed filename.
+   the proposed filename. After checking the file in Downloads, select
+   **Confirm download**.
 
 In **Batch**, choose **Export finished stacks…** to send completed jobs with
-the same format and precision. When the browser can grant access to a writable
-folder, choose it once for the whole batch. Pancake numbers new copies when a
-name is taken. Browsers without folder access deliver each file through the
-save picker or Downloads, keeping the batch recipe between files.
+the same format and precision. **Export all…** uses the same flow for the
+current project. When the browser can grant access to a writable folder,
+choose it once for the whole batch. Pancake numbers new copies when a name is
+taken. With Downloads, one export requests all the files. Check the file list,
+then use **Confirm downloads** to record their delivery.
 
 With a **Parfait** result selected, **Inspect source** opens
 the same hover-driven source viewer as the desktop app. [Inspect a stack](desktop.md#inspect-result-depth-and-motion).
@@ -61,8 +63,8 @@ the same hover-driven source viewer as the desktop app. [Inspect a stack](deskto
 Use **Quality…** below the viewer to inspect the bracket or result and open
 a flagged area in Retouch. [Review bracket and stack quality](desktop.md#review-bracket-and-stack-quality)
 
-Hover over a thumbnail for a temporary preview, or click to keep that frame
-in the viewer. Each thumbnail's hit area extends to the midpoint of the
+When viewing originals, hover over a thumbnail for a temporary preview.
+Click any thumbnail to keep that frame in the viewer. Each thumbnail's hit area extends to the midpoint of the
 padding beside it. The viewer returns to the previous image 100 ms after you
 move off the thumbnails. Previews cover the viewer in device pixels and keep
 smaller originals at their native resolution. Nearby frames load in advance
@@ -87,9 +89,7 @@ supported DNG and Canon CR3 files. It uses the same [export formats and result
 options](desktop.md#export-results) as the desktop workspace. A file written
 through a save picker gets a confirmed receipt after the write completes. When
 Pancake requests a download, your browser manages the location and the final
-filename. Check the browser's downloads to verify it completed. If you're
-exporting before leaving the workspace, confirm the download in Pancake after
-you have checked it.
+filename. Check the browser's downloads. Select **Confirm download** in the export sheet when the file is available.
 
 A working WebGPU adapter is required. A stack's supported resolution depends
 on the adapter's buffer limits, the chosen method, and working memory. The workspace

@@ -116,14 +116,9 @@ The CLI writes each completed diagnostic path to standard error so progress outp
   For a short gap with an unresolved fit, Auto can use
   a nearby verified placement and report `provisional` in the registration
   report.
-- Use `--alignment-correction 2,3.5,-2` to move the second included frame 3.5
-  canvas pixels right and 2 pixels up relative to its estimated placement.
-  The registration report records the applied map and `corrected` status.
-  With `project run --variant NAME`, the same option uses the saved geometry
-  and verifies the originals before rendering the adjusted image to `--output`.
 - Run `--check-frames` for a standalone JSON report of the bracket's source and
   alignment findings and usable shared crop. Pass the source files and omit the
-  output path. The report honors the selected alignment mode and manual shift.
+  output path. The report honors the selected alignment mode.
 - Use `--keep-order` to keep the exact order of literal input paths.
   Set `--alignment-ref 3` to choose the third included frame, or
   `--alignment-region 20,20,80,80` to align using that part of the first-frame
@@ -149,6 +144,8 @@ that warning and exports the full canvas. Use `--registration-report` to
 see the recorded fit and crop.
 
 ## Work with projects and queues
+
+New renders recorded in a project use UTC completion timestamps. Queue retries use the project’s current photos and settings.
 
 Use `project create` to save an ordered bracket before rendering. Open these
 files in [graphical project tabs](desktop.md#work-with-the-keyboard) or use
@@ -193,7 +190,8 @@ Import reports skipped folders on standard error. Pass
 `--output-directory results` to `queue add` to submit and start in one command.
 Use `queue run --one --output-directory results` to process one waiting stack.
 
-Each TIFF is named for the project and its job ID. Use `queue result ID` to
+Each TIFF is named for its first included source, the completion timestamp in
+UTC, and its job ID. Use `queue result ID` to
 look up its exact saved path. New projects and imported brackets use 16-bit
 TIFF for queue delivery. A project with an existing precision setting keeps
 that choice. For moved originals, use `queue relink ID FOLDER`,

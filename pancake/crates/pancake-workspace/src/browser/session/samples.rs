@@ -86,14 +86,14 @@ pub(super) fn receive(
             "sample-status",
             &format!("Downloading {completed} of {total} frames…"),
         )?,
-        Reply::Error { message } => feedback(session, window, &message)?,
+        Reply::Error { message } => feedback(window, &message)?,
         Reply::Files { title, sources } => {
             if let Err(error) = projects::open_sample(session, window, title, sources) {
-                feedback(session, window, &error.to_string())?;
+                feedback(window, &error.to_string())?;
                 return Ok(false);
             }
             window.set_property("samples-visible", false.into())?;
-            feedback(session, window, "")?;
+            feedback(window, "")?;
         }
     }
     Ok(true)
@@ -153,7 +153,7 @@ pub(super) fn load(session: &mut Session, window: &ComponentInstance, args: &[Va
 pub(super) fn close(session: &mut Session, window: &ComponentInstance, _: &[Value]) -> UiResult {
     send(&session.host, &json!({ "type": "cancel-sample" }))?;
     window.set_property("samples-visible", false.into())?;
-    feedback(session, window, "")
+    feedback(window, "")
 }
 
 /// Install rows without waiting for any of their independent cover downloads.
@@ -203,10 +203,10 @@ fn cover(
 ///
 /// # Errors
 /// Returns a missing workspace binding.
-fn feedback(session: &mut Session, window: &ComponentInstance, message: &str) -> UiResult {
+fn feedback(window: &ComponentInstance, message: &str) -> UiResult {
     window.set_property("sample-downloading", false.into())?;
     if !value::<bool>(window, "samples-visible")? {
-        session.finish_picker(window)?;
+        Session::finish_picker(window)?;
     }
     text(window, "sample-status", message)
 }

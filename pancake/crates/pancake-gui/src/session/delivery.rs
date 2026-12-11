@@ -436,9 +436,6 @@ fn present(session: &Session, window: &ComponentInstance) -> UiResult {
         .get(index)
         .ok_or("Result is no longer available.")?;
     text(window, "delivery-preview-target", entry.stack.identity())?;
-    let method = &contract::load()?
-        .method(entry.stack.settings().method)?
-        .label;
     let crop = entry.stack.crop();
     let summary = format!(
         "{} × {} · {} frames{}",
@@ -456,16 +453,12 @@ fn present(session: &Session, window: &ComponentInstance) -> UiResult {
         .sources()
         .first()
         .ok_or("The result has no original sources.")?;
-    text(
-        window,
-        "delivery-title",
-        &delivery::result_label(method, index),
-    )?;
+    text(window, "delivery-title", &entry.name)?;
     text(window, "delivery-summary", &summary)?;
     text(
         window,
         "delivery-name",
-        &delivery::suggest_stem(source, method, index),
+        &delivery::render_stem(source, &entry.name),
     )?;
     if queue.total > 1 {
         let current = queue
@@ -616,13 +609,8 @@ pub(super) fn open(session: &mut Session, window: &ComponentInstance, args: &[Va
         return retouch::open(session, window, &[0_i32.into()]);
     }
     let indices = match selection {
-        -2_i32 => (0..session.results.len()).collect(),
-        -1_i32 => session
-            .selected
-            .or(session.delivery.recent_result)
-            .or_else(|| session.results.len().checked_sub(1))
-            .into_iter()
-            .collect(),
+        -2_i32 => return batch::open_project(session, window),
+        -1_i32 => session.selected.into_iter().collect(),
         chosen => vec![usize::try_from(chosen)?],
     };
     begin(session, window, indices, false)

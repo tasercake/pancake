@@ -3,6 +3,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+#[cfg(not(target_family = "wasm"))]
+use std::time::{SystemTime, UNIX_EPOCH};
+#[cfg(target_family = "wasm")]
+use web_time::{SystemTime, UNIX_EPOCH};
+
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::config::{
@@ -344,17 +349,20 @@ impl Project {
         Ok(())
     }
 
-    /// Build a unique display name from the chosen method.
+    /// Name a new result by its completion time in UTC.
     #[must_use]
-    pub fn next_render_name(&self, method: crate::config::Method) -> String {
-        let label = match method {
-            crate::config::Method::Parfait => "Parfait",
-            crate::config::Method::ExposureFusion => "Exposure Fusion",
-        };
-        (1..=MAX_VARIANTS)
-            .map(|index| format!("{label} {index}"))
+    pub fn next_render_name(&self) -> String {
+        let elapsed = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default();
+        let stamp = render_timestamp(elapsed.as_secs(), elapsed.subsec_millis());
+        if self.variants.iter().all(|variant| variant.name != stamp) {
+            return stamp;
+        }
+        (2..=MAX_VARIANTS)
+            .map(|index| format!("{stamp} ({index})"))
             .find(|name| self.variants.iter().all(|variant| variant.name != *name))
-            .unwrap_or_else(|| label.into())
+            .unwrap_or(stamp)
     }
 
     /// Produce the standalone, versioned recipe document.
@@ -505,4 +513,29 @@ fn check_length(bytes: usize) -> Result<(), String> {
         return Err("The stack document exceeds its metadata limit.".into());
     }
     Ok(())
+}
+
+/// Render a bounded UTC Unix timestamp using the Gregorian calendar.
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "The year-9999 clamp and fixed positive divisors bound every calendar intermediate"
+)]
+fn render_timestamp(seconds: u64, millis: u32) -> String {
+    let seconds = seconds.min(253_402_300_799);
+    let days = seconds / 86_400 + 719_468;
+    // Gregorian 400-year eras beginning in March, with February at the end.
+    let era = days / 146_097;
+    let day_of_era = days % 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let year = year_of_era + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let march_month = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * march_month + 2) / 5 + 1;
+    let month = (march_month + 2) % 12 + 1;
+    let year = year + u64::from(month <= 2);
+    let hour = seconds / 3_600 % 24;
+    let minute = seconds / 60 % 60;
+    let second = seconds % 60;
+    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}.{millis:03} UTC")
 }

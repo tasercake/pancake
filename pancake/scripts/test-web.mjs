@@ -301,7 +301,7 @@ test("Start stack and Batch report frame problems during ordinary renders", { ti
             resized.close();
             const smaller = await canvas.convertToBlob();
             return folder("Specimens", [
-                folder("01 Broken", [file("01.png", picture), file("02-broken.png", "invalid PNG")]),
+                folder("01 Broken", [file("01.png", picture), file("02-broken.png", "invalid PNG"), file("03.png", picture)]),
                 folder("02 Mixed sizes", [file("01.png", picture), file("02-smaller.png", smaller)]),
                 folder("03 Clean", [file("01.png", picture), file("02.png", picture)]),
             ]);
@@ -342,11 +342,22 @@ test("Start stack and Batch report frame problems during ordinary renders", { ti
     assert.equal(await evaluate('control("advanced").getAttribute("aria-expanded")'), "false");
     await evaluate('activate("stack.method").then(() => activate("method.exposure_fusion")).then(() => activate("stack.start"))');
     await evaluate(`statusIs("Stack complete").then(() => until(() =>
-        names('[data-slint-id^="result."][aria-pressed="true"]').some(name => name.includes("Exposure fusion"))))`);
+        document.querySelector('[data-slint-id^="result."][aria-pressed="true"]')?.getAttribute("aria-description")?.includes("Exposure fusion")))`);
     await evaluate('activate("batch.open").then(() => activate("batch.review.2"))');
     await evaluate('activate("batch.stack_mode")');
     await evaluate(`until(() => viewerHasImage() &&
-        names('[data-slint-id^="result."][aria-pressed="true"]').some(name => name.includes("Parfait")))`);
+        document.querySelector('[data-slint-id^="result."][aria-pressed="true"]')?.getAttribute("aria-description")?.includes("Parfait"))`);
+    await evaluate(`(async () => {
+        await activate("project.tab.1");
+        await activate("stack.start");
+        await statusIs("Stack failed");
+        await activate("stack.exclude-failed");
+        await statusIs("Stack complete");
+        await activate("batch.open");
+        await activate("batch.retry.1");
+        await activate("batch.resume");
+        await until(() => control("batch.review.1"));
+    })()`);
     assert.deepEqual(failures, []);
 });
 
@@ -356,7 +367,8 @@ test("Batch exports completed jobs in one folder while keeping an existing file"
         window.batchWrites = [];
         window.showSaveFilePicker = async () => { throw new Error("Batch opened an individual file picker."); };
         const occupied = new Blob(["existing thumbnail"], { type: "image/tiff" });
-        const outputs = new Map([["fern-job-01.tif", occupied]]);
+        const outputs = new Map();
+        window.occupy = (name) => outputs.set(name, occupied);
         const output = {
             name: "Photos",
             async getFileHandle(name, options) {
@@ -386,7 +398,7 @@ test("Batch exports completed jobs in one folder while keeping an existing file"
             return folder("Specimens", await Promise.all(["Fern", "Moss"].map(async (name) =>
                 folder(name, [await capture("01.png", "focus-far.png"), await capture("02.png", "focus-near.png")]))));
         };
-        window.occupiedFile = () => outputs.get("fern-job-01.tif") === occupied;
+        window.occupiedFile = (name) => outputs.get(name) === occupied;
     `;
     const { evaluate, failures } = await openBrowser(t, picker, softwareWebGpu);
     await evaluate(controls);
@@ -401,6 +413,9 @@ test("Batch exports completed jobs in one folder while keeping an existing file"
             await until(selectedTab);
             const tab = selectedTab();
             await activate("batch.export");
+            await until(() => control("export.batch-name.0")?.textContent);
+            const first = control("export.batch-name.0").textContent;
+            occupy(first);
             await activate("export.confirm");
             await until(() => control("export.error") || (batchWrites.length === 2 && control("export.status")?.textContent?.startsWith("Saved 2")))
                 .catch(() => { throw new Error(JSON.stringify([batchFolderPicks, batchWrites,
@@ -408,11 +423,12 @@ test("Batch exports completed jobs in one folder while keeping an existing file"
             if (control("export.error")) throw new Error(control("export.error").textContent);
             await activate("export.cancel");
             await until(selectedTab);
-            return [batchFolderPicks, occupiedFile(), batchWrites, tab === selectedTab()];
+            return [batchFolderPicks, occupiedFile(first), batchWrites, tab === selectedTab()];
         })()
     `);
     assert.deepEqual([result[0], result[1], result[3]], [1, true, true]);
-    assert.deepEqual(result[2].map(([name]) => name), ["fern-job-01 (2).tif", "moss-job-02.tif"]);
+    assert.match(result[2][0][0], /^01-\d{4}.*-job-01 \(2\)\.tif$/);
+    assert.match(result[2][1][0], /^01-\d{4}.*-job-02\.tif$/);
     assert.ok(result[2].every(([, bytes]) => bytes > 0));
     assert.deepEqual(failures, []);
 });
@@ -1478,7 +1494,7 @@ test("Results confirm and undo restoring settings and confirm deletion from the 
             window.secondResult = "result." + second;
             await complete(second);
             if (control("project.variants")) throw new Error("The old Saved renders menu is still visible.");
-            await until(() => resultControl(firstResult + ".restore")?.getAttribute("aria-label")?.startsWith("Restore settings for Parfait"));
+            await until(() => resultControl(firstResult + ".restore")?.getAttribute("aria-label") === "Restore settings for " + resultControl(firstResult)?.getAttribute("aria-label"));
             for (const result of [firstResult, secondResult]) {
                 for (const action of [".restore", ".export", ".delete"]) {
                     await until(() => resultControl(result + action));
@@ -1505,15 +1521,16 @@ test("Results confirm and undo restoring settings and confirm deletion from the 
     await evaluate('until(() => control("stack.method")?.getAttribute("aria-valuetext") === "Exposure fusion")');
     assert.equal(await evaluate(`resultControl(firstResult + ".delete").closest('[data-slint-id$=".tab"]')?.dataset.slintId`),
         await evaluate('firstResult + ".tab"'));
+    const firstName = await evaluate('resultControl(firstResult).getAttribute("aria-label")');
     await evaluate('resultControl(firstResult + ".delete").focus()');
     await pressKey(page, " ", "Space", 32);
-    await evaluate('until(() => control("confirmation.dialog")?.getAttribute("aria-label")?.includes("Parfait"))');
+    await evaluate(`until(() => control("confirmation.dialog")?.getAttribute("aria-label") === ${JSON.stringify(`Delete ${firstName}?`)})`);
     await pressKey(page, "Escape", "Escape", 27);
     await evaluate('until(() => resultControl(secondResult) && document.activeElement?.dataset.slintId === firstResult + ".delete")');
     await pressKey(page, "Enter", "Enter", 13);
     await evaluate('activate("dialog.delete_result")');
     await evaluate(`until(() => !resultControl(firstResult) &&
-        resultControl(secondResult)?.getAttribute("aria-label")?.includes("Exposure fusion"))`);
+        resultControl(secondResult)?.getAttribute("aria-description")?.includes("Exposure fusion"))`);
     await evaluate('resultControl(secondResult + ".restore").click(); activate("dialog.restore_settings")');
     await evaluate('until(() => control("stack.method")?.getAttribute("aria-valuetext") === "Exposure fusion")');
     await evaluate('resultControl(secondResult + ".delete").click(); activate("dialog.delete_result")');
@@ -1591,7 +1608,7 @@ const fixtures = `
     };
     window.complete = async (id, extraGeometry = {}) => {
         reply({ type: "result", id, ...await samplePixels(), geometry: { ...geometry, depthBytes: 96, ...extraGeometry } });
-        await statusIs("Stack complete");
+        await until(() => ["Stack complete", "Result ready · preview held"].includes(control("stack.status")?.textContent));
     };
     window.renderOriginal = async request => {
         reply({ type: "preview", id: request.id, ...await samplePixels(), geometry });
@@ -2023,7 +2040,7 @@ test("workspace transition confirmations cover the app and safely dismiss in Chr
     const card = await bounds("confirmation.dialog");
     assert.ok(card.left > 0 && card.top > 0 && card.right < 350 && card.bottom < 780);
     assert.ok(Math.abs(card.left + card.right - 350) <= 1 && Math.abs(card.top + card.bottom - 780) <= 1);
-    for (const id of ["dialog.cancel", "export.before-transition", "dialog.discard_close"]) {
+    for (const id of ["dialog.cancel", "export.before-transition", "retouch.save-only", "dialog.discard_close"]) {
         const action = await bounds(id);
         assert.ok(card.left <= action.left && action.right <= card.right, `${id} fits inside the compact dialog`);
     }
@@ -2031,7 +2048,7 @@ test("workspace transition confirmations cover the app and safely dismiss in Chr
     assert.equal(await evaluate('Boolean(control("dialog.cancel"))'), true, "clicking inside keeps the dialog open");
     await evaluate('control("dialog.cancel").focus()');
     await pressKey(page, "Tab", "Tab", 9, 8);
-    assert.equal(await evaluate('document.activeElement?.dataset.slintId'), "dialog.discard_close");
+    assert.equal(await evaluate('document.activeElement?.dataset.slintId'), "retouch.save-only");
     await pressKey(page, "Escape", "Escape", 27);
     await verifyPreserved();
     assert.equal(await evaluate('document.activeElement?.dataset.slintId'), close);
@@ -2051,8 +2068,7 @@ test("workspace transition confirmations cover the app and safely dismiss in Chr
     await verifyPreserved();
     assert.equal(await evaluate('document.activeElement?.dataset.slintId'), close);
 
-    await evaluate('activateFile("workspace.new")');
-    await evaluate('until(() => control("confirmation.dialog")?.getAttribute("aria-label") === "Start a new workspace?")');
+    await openClosePrompt();
     await page("Emulation.setDeviceMetricsOverride", { width: 550, height: 820, deviceScaleFactor: 1, mobile: true });
     await evaluate(`until(() => {
         const { left, right, top, bottom } = control("confirmation.dialog").getBoundingClientRect();
@@ -2648,86 +2664,22 @@ test("Alignment and crop checkboxes reach the shared stack request", { timeout: 
     assert.deepEqual(failures, []);
 });
 
-test("an alignment shift must be previewed for the same source before applying it", { timeout: 40_000 }, async (t) => {
+test("framing preview has no manual alignment controls", { timeout: 40_000 }, async (t) => {
     const { evaluate, failures } = await openFixture(t);
-    const outcome = await evaluate(`
+    const actions = await evaluate(`
         (async () => {
-            const ready = (what, condition) => until(condition).catch(error => {
-                const shift = control("review.shift-x");
-                const preview = control("review.preview-shift");
-                const apply = control("review.apply-shift");
-                throw new Error(what + ": " + error.message + " " + JSON.stringify({
-                    shift: shift?.value, preview: preview?.disabled, apply: apply?.disabled,
-                    caption: control("review.caption")?.textContent,
-                    note: control("review.finding")?.textContent,
-                    stale: control("alignment.stale")?.textContent,
-                    advanced: control("advanced")?.getAttribute("aria-expanded"),
-                    kernel: control("kernel-size")?.value,
-                    inspector: [...document.querySelectorAll('[data-slint-id^="review."]')].map(node =>
-                        [node.dataset.slintId, node.textContent]),
-                    requests: requests.filter(entry => entry.type === "alignment-preview").map(entry => entry.sample.transform),
-                }));
-            });
             await loadFixtureFrames();
-            await setAlignment(false);
-            await activate("advanced");
             await activate("alignment.preview");
             const canvas = [192, 128];
-            const frame = { size: canvas, status: "stationary", confidence: 0, transform: [[1, 0, 0], [0, 1, 0]], error: null };
-            const advisory = { ...frame, status: "off" };
-            reply({type: "frame-review", id: last("stack").id,
-                review: { canvas, crop: [0, 0, ...canvas], frames: [frame, advisory] }});
-            await ready("request the first comparison", () => last("alignment-preview"));
-            const { bytes, previewWidth, previewHeight } = await samplePixels();
-            const pair = new Uint8Array(bytes.length * 2);
-            pair.set(bytes);
-            pair.set(bytes, bytes.length);
-            const show = id => reply({type: "alignment-preview", id, bytes: pair, previewWidth, previewHeight});
-            show(last("alignment-preview").id);
-            await ready("open shift controls", () => control("review.shift-x") && viewerHasImage());
-            await activate("frame.1");
-            await ready("select the second frame", () => control("review.caption")?.textContent?.startsWith("focus-near.png"));
-            const earlier = last("alignment-preview").id;
-            const input = control("review.shift-x");
-            input.value = "3.5";
-            input.dispatchEvent(new Event("input", {bubbles: true}));
-            await activate("review.preview-shift");
-            await ready("submit adjusted comparison", () => last("alignment-preview").id !== earlier);
-            const request = last("alignment-preview");
-            const priorDisabled = control("review.apply-shift").disabled;
-            show(request.id);
-            await ready("enable the confirmed shift", () => control("review.apply-shift")?.disabled === false);
-            const updateShift = value => {
-                const field = control("review.shift-x");
-                field.value = value;
-                field.dispatchEvent(new Event("input", {bubbles: true}));
-            };
-            updateShift("4");
-            await ready("reject an edited shift", () => control("review.apply-shift")?.disabled === true);
-            updateShift("3.5");
-            await ready("allow the same previewed shift", () => control("review.apply-shift")?.disabled === false);
-            await activate("review.apply-shift");
-            await ready("return to the updated bracket", () => control("alignment.correction"));
-            const configured = control("alignment.correction").value;
-            const previous = last("alignment-preview").id;
-            await activate("alignment.preview");
-            reply({type: "frame-review", id: last("stack").id,
-                review: { canvas, crop: [0, 0, ...canvas], frames: [frame, advisory] }});
-            await ready("request the configured framing", () => last("alignment-preview").id !== previous);
-            show(last("alignment-preview").id);
-            await ready("open the configured framing", () => control("review.summary"));
-            await activate("frame.1");
-            await ready("show the saved shift", () => last("alignment-preview").sample.transform[0][2] === -3.5);
-            const reopened = last("alignment-preview");
-            show(reopened.id);
-            await ready("show the saved source", () => viewerHasImage());
-            updateShift("5");
-            await activate("review.preview-shift");
-            await ready("replace the saved shift", () => last("alignment-preview").id !== reopened.id);
-            return [request.sample.transform, priorDisabled, configured, last("alignment-preview").sample.transform];
+            const frame = { size: canvas, status: "stationary", confidence: 1, transform: [[1, 0, 0], [0, 1, 0]], error: null };
+            reply({ type: "frame-review", id: last("stack").id,
+                review: { canvas, crop: [0, 0, ...canvas], frames: [frame, frame] } });
+            await until(() => control("review.close"));
+            return ["review.shift-x", "review.shift-y", "review.preview-shift",
+                "review.apply-shift", "alignment.correction"].filter(control);
         })()
     `);
-    assert.deepEqual(outcome, [[[1, 0, -3.5], [0, 1, 0]], true, "2,3.5,0", [[1, 0, -5], [0, 1, 0]]]);
+    assert.deepEqual(actions, []);
     assert.deepEqual(failures, []);
 });
 
@@ -2963,7 +2915,7 @@ test("Inspect source follows the latest hover and previews the original behind t
     `);
     await evaluate(`activate("mode.inspect-source")`);
     await evaluate(`until(() => !control("viewer.inspected-source"))`);
-    assert.match(await evaluate('control("result.0").getAttribute("aria-label")'), /Parfait/);
+    assert.match(await evaluate('control("result.0").getAttribute("aria-description")'), /Parfait/);
     assert.deepEqual(failures, []);
 });
 
@@ -3411,6 +3363,13 @@ test("single-result export defaults to its active viewer tab", { timeout: 40_000
 
 test("a row exports its own specialist artifact and Export all keeps the retained order", { timeout: 40_000 }, async (t) => {
     const { evaluate, failures } = await openFixture(t, `
+        window.directoryPicks = 0;
+        window.showDirectoryPicker = async () => {
+            directoryPicks++;
+            const root = await navigator.storage.getDirectory();
+            window.exportFolder = await root.getDirectoryHandle("Photos", { create: true });
+            return exportFolder;
+        };
         window.showSaveFilePicker = async ({ suggestedName }) => ({
             name: suggestedName,
             createWritable: async () => ({
@@ -3440,15 +3399,19 @@ test("a row exports its own specialist artifact and Export all keeps the retaine
             if (!unsaved()) throw new Error("A depth file does not deliver a fused photo.");
             await activate("export.cancel");
             await activate("export.all");
+            await activate("export.confirm");
             for (const result of [first, second]) {
-                await activate("export.confirm");
                 await until(() => last("export")?.result === result && last("export").artifact.kind === "image");
                 reply({ type: "export", id: last("export").id, bytes: new Uint8Array([1]) });
             }
-            await until(() => !control("export.sheet") && !unsaved());
+            await until(() => control("export.status")?.textContent.startsWith("Saved 2") && !unsaved());
+            await activate("export.cancel");
+            await until(() => control("result.0.receipt") && control("result.1.receipt"));
             return [control("result.0.receipt").textContent, control("result.1.receipt").textContent];
         })()
     `);
+    assert.equal(await evaluate("directoryPicks"), 1);
+    assert.ok((await evaluate("Array.fromAsync(exportFolder.keys())")).every(name => /^focus-far-\d{4}.*\.tif$/.test(name)));
     assert.match(labels[0], /Fused image.*Depth map/u);
     assert.match(labels[1], /^Fused image · Saved /u);
     assert.deepEqual(failures, []);
@@ -3487,7 +3450,7 @@ test("Source attribution appears only for the retained result that has it", { ti
     assert.deepEqual(failures, []);
 });
 
-test("export and continue resumes the original New action after every retained result is saved", { timeout: 40_000 }, async (t) => {
+test("export and continue resumes the original close action after every retained result is saved", { timeout: 40_000 }, async (t) => {
     const { evaluate, failures } = await openFixture(t, `
         window.savedNames = [];
         window.showSaveFilePicker = async ({ suggestedName }) => ({
@@ -3505,18 +3468,18 @@ test("export and continue resumes the original New action after every retained r
             await complete(first);
             const second = await stack();
             await complete(second);
-            await activateFile("workspace.new");
+            await activateFile("project.close");
             await activate("export.before-transition");
             await until(() => control("export.queue")?.textContent === "Result 1 of 2");
             await activate("export.confirm");
             await until(() => last("export")?.result === first);
             reply({ type: "export", id: last("export").id, bytes: new Uint8Array([1]) });
             await until(() => control("export.queue")?.textContent === "Result 2 of 2");
-            if (!unsaved()) throw new Error("New must still protect the other result.");
+            if (!unsaved()) throw new Error("The close action must still protect the other result.");
             await activate("export.confirm");
             await until(() => last("export")?.result === second);
             reply({ type: "export", id: last("export").id, bytes: new Uint8Array([2]) });
-            await until(() => last("clear") && !unsaved());
+            await until(() => last("drop-results") && !unsaved());
             return savedNames;
         })()
     `);
@@ -3525,7 +3488,7 @@ test("export and continue resumes the original New action after every retained r
     assert.deepEqual(failures, []);
 });
 
-test("replacing an earlier file removes its receipt and keeps New waiting for that result", { timeout: 40_000 }, async (t) => {
+test("replacing an earlier file removes its receipt and keeps the close action waiting for that result", { timeout: 40_000 }, async (t) => {
     const { evaluate, failures } = await openFixture(t, `
         const handle = () => ({
             name: "stack.tif",
@@ -3544,7 +3507,7 @@ test("replacing an earlier file removes its receipt and keeps New waiting for th
             await complete(first);
             const second = await stack();
             await complete(second);
-            await activateFile("workspace.new");
+            await activateFile("project.close");
             await activate("export.before-transition");
             const write = async result => {
                 await activate("export.confirm");
@@ -3553,70 +3516,48 @@ test("replacing an earlier file removes its receipt and keeps New waiting for th
             };
             await write(first);
             await write(second);
-            await until(() => last("clear") || control("export.status")?.textContent.includes("previous export"));
-            if (last("clear") || !unsaved()) throw new Error("Replacing the only receipt cannot permit leaving.");
+            await until(() => last("drop-results") || control("export.status")?.textContent.includes("previous export"));
+            if (last("drop-results") || !unsaved()) throw new Error("Replacing the only receipt cannot permit leaving.");
             await write(first);
-            await until(() => last("clear"));
+            await until(() => last("drop-results"));
             return !unsaved();
         })()
     `), true);
     assert.deepEqual(failures, []);
 });
 
-test("export before replacement obtains the exact recent folder before the asynchronous save", { timeout: 40_000 }, async (t) => {
-    const { evaluate, failures } = await openFixture(t, `
-        window.directoryPermissions = [];
-        const requestPermission = FileSystemDirectoryHandle.prototype.requestPermission;
-        FileSystemDirectoryHandle.prototype.requestPermission = function (options) {
-            directoryPermissions.push([this.name, Boolean(window.didSave)]);
-            return requestPermission.call(this, options);
-        };
-        window.showDirectoryPicker = async () => {
+test("opening a recent folder preserves the current unsaved result", { timeout: 40_000 }, async (t) => {
+    const { evaluate, failures } = await openFixture(t, 'window.showDirectoryPicker = async () => window.selectedFolder;');
+    const result = await evaluate(`
+        (async () => {
+            const stored = await navigator.storage.getDirectory();
+            window.selectedFolder = await stored.getDirectoryHandle("Fern", { create: true });
             const data = await pixels();
-            const store = await navigator.storage.getDirectory();
-            const directory = await store.getDirectoryHandle("sample-folder", { create: true });
             for (const name of ["image-01.png", "image-02.png"]) {
-                const file = await directory.getFileHandle(name, { create: true });
+                const file = await selectedFolder.getFileHandle(name, { create: true });
                 const writer = await file.createWritable();
                 await writer.write(data);
                 await writer.close();
             }
-            return directory;
-        };
-        window.showSaveFilePicker = async ({ suggestedName }) => {
-            const store = await navigator.storage.getDirectory();
-            const file = await store.getFileHandle(suggestedName, { create: true });
-            const createWritable = file.createWritable.bind(file);
-            file.createWritable = async options => {
-                const writable = await createWritable(options);
-                const close = writable.close.bind(writable);
-                writable.close = async () => {
-                    await close();
-                    window.didSave = true;
-                };
-                return writable;
-            };
-            return file;
-        };
-    `);
-    assert.deepEqual(await evaluate(`
-        (async () => {
             await activateFile("import.folder");
             await until(() => control("frames.count")?.textContent === "2 frames");
+            await activate("project.new");
+            await loadFixtureFrames();
             await complete(await stack());
+            const name = control("result.0").getAttribute("aria-label");
             await activateFile("recent.open");
             await activate("recent.folder.0");
-            await activate("export.before-transition");
-            await until(() => control("export.confirm"));
-            await activate("export.confirm");
-            await until(() => last("export"));
-            reply({ type: "export", id: last("export").id, bytes: new Uint8Array([1]) });
-            await until(() => last("clear"));
-            return directoryPermissions;
+            await until(() => control("project.tab.3")?.getAttribute("aria-selected") === "true");
+            const opened = control("frames.count").textContent;
+            await activate("project.tab.2");
+            await until(() => control("result.0")?.getAttribute("aria-label") === name);
+            return [opened, Boolean(control("confirmation.dialog")), unsaved()];
         })()
-    `), [["sample-folder", false]]);
+    `);
+    assert.deepEqual(result, ["2 frames", false, true]);
     assert.deepEqual(failures, []);
 });
+
 
 test("Retouch opens to a comparison and keeps its project commands in File", { timeout: 40_000 }, async (t) => {
     const { evaluate, failures } = await openFixture(t);
@@ -3846,12 +3787,12 @@ test("leaving a workspace saves the exact Retouch project revision before its fu
             await activate("mode.retouch");
             const retouch = await retouchState(generation, 4, [4, 1], true);
             reply(retouch);
-            await activateFile("workspace.new");
+            await activateFile("project.close");
             await activate("export.before-transition");
             await activate("export.confirm");
             await until(() => last("retouch-export")?.artifact?.kind === "project");
             const project = last("retouch-export");
-            const protectedEdit = unsaved() && !last("export") && !last("clear");
+            const protectedEdit = unsaved() && !last("export") && !last("drop-results");
             reply({ type: "retouch-file", id: project.id, document: generation, revision: 4,
                 savePoint: [4, 1], bytes: new Uint8Array([1]) });
             await until(() => last("retouch-saved"));
@@ -3859,7 +3800,7 @@ test("leaving a workspace saves the exact Retouch project revision before its fu
             await activate("export.confirm");
             await until(() => last("export")?.result === generation);
             reply({ type: "export", id: last("export").id, bytes: new Uint8Array([1]) });
-            await until(() => last("clear"));
+            await until(() => last("drop-results"));
             return [project.savePoint, last("retouch-saved").savePoint, protectedEdit, unsaved()];
         })()
     `), [[4, 1], [4, 1], true, false]);
@@ -3888,7 +3829,7 @@ test("replacing a confirmed workfile keeps the other Retouch project in the leav
             await activate("mode.retouch");
             reply(await retouchState(first, 4, [4, 1], true));
             reply(await retouchState(second, 5, [5, 1], true));
-            await activateFile("workspace.new");
+            await activateFile("project.close");
             await activate("export.before-transition");
             const write = async (generation, revision) => {
                 await activate("export.confirm");
@@ -3904,7 +3845,7 @@ test("replacing a confirmed workfile keeps the other Retouch project in the leav
             }
             await write(first, 4);
             await until(() => control("export.queue")?.textContent === "Result 1 of 2");
-            return !last("clear") && unsaved();
+            return !last("drop-results") && unsaved();
         })()
     `), true);
     assert.deepEqual(failures, []);
@@ -3962,15 +3903,15 @@ test("a transition waits for explicit acknowledgement of an unconfirmed download
         (async () => {
             await loadFixtureFrames();
             await complete(await stack());
-            await activateFile("workspace.new");
+            await activateFile("project.close");
             await activate("export.before-transition");
             await activate("export.confirm");
             await until(() => last("export"));
             reply({ type: "export", id: last("export").id, bytes: new Uint8Array([1]) });
             await until(() => control("export.status")?.textContent.startsWith("Download requested"));
-            if (last("clear") || !unsaved()) throw new Error("A download request cannot confirm delivery.");
+            if (last("drop-results") || !unsaved()) throw new Error("A download request cannot confirm delivery.");
             await activate("export.acknowledge");
-            await until(() => last("clear"));
+            await until(() => last("drop-results"));
             return unsaved();
         })()
     `), false);
@@ -4013,8 +3954,8 @@ test("sponsor prompts count retained successes and honor an opt-out across reloa
             await activate("sponsor.notice");
             await activate("sponsor.opt_out");
             await activate("sponsor.later");
-            await activateFile("workspace.new");
-            await activate("dialog.discard");
+            await activateFile("project.close");
+            await activate("dialog.discard_close");
             await until(() => control("frames.count")?.textContent === "0 frames");
         })()
     `);
@@ -4034,36 +3975,38 @@ test("sponsor prompts count retained successes and honor an opt-out across reloa
     assert.deepEqual(failures, []);
 });
 
-test("a Chromium recent-folder replacement can be cancelled without mutating history or sources", { timeout: 40_000 }, async (t) => {
+test("recent folders open independent brackets and clearing history preserves them", { timeout: 40_000 }, async (t) => {
     const { evaluate, failures } = await openFixture(t, 'window.showDirectoryPicker = async () => window.selectedFolder;');
     const observed = await evaluate(`
         (async () => {
             const root = await navigator.storage.getDirectory();
             for (const [index, name] of ["first", "second"].entries()) {
                 window.selectedFolder = await root.getDirectoryHandle(name, { create: true });
-                await selectedFolder.getFileHandle(name + ".png", { create: true });
+                for (let frame = 0; frame <= index; frame++) {
+                    await selectedFolder.getFileHandle(name + frame + ".png", { create: true });
+                }
                 if (index === 0) await activate("toolbar.import.folder");
                 else await activateFile("import.folder");
                 await until(() => control("frames.count")?.textContent === (index === 0 ? "1 frame" : "2 frames"));
             }
             await activateFile("recent.open");
-            await until(() => control("recent.folder.1"));
             await activate("recent.folder.1");
-            await activate("dialog.cancel");
+            await until(() => control("project.tab.3")?.getAttribute("aria-selected") === "true");
             await activateFile("recent.open");
             await until(() => control("recent.folder.1"));
             const folders = names('[data-slint-id^="recent.folder."]');
             await activate("recent.clear");
-            await until(() => control("frames.count"));
-            const sources = control("frames.count").textContent;
+            await until(() => control("frames.count")?.textContent === "1 frame");
+            const retained = Boolean(control("project.tab.1") && control("project.tab.2") && control("project.tab.3"));
             await activateFile("recent.open");
             await until(() => control("recent.empty"));
-            return [...folders, sources];
+            return [folders, retained];
         })()
     `);
-    assert.deepEqual(observed, ["second", "first", "2 frames"]);
+    assert.deepEqual(observed, [["first", "second"], true]);
     assert.deepEqual(failures, []);
 });
+
 
 test("the real Wasm worker supplies separate thumbnail and high-DPI viewer rasters", { timeout: 40_000 }, async (t) => {
     const { evaluate, failures } = await openBrowser(t);
@@ -4976,4 +4919,199 @@ test("Retouch mask refinements let the photographer choose the radius", { timeou
         })()
     `);
     assert.equal(await evaluate('last("retouch-input").input.numbers[0]'), 12);
+});
+
+test("New opens an independent stack and an invalid field does not block navigation", { timeout: 40_000 }, async t => {
+    const { evaluate } = await openFixture(t);
+    await evaluate('loadFixtureFrames().then(() => activate("advanced"))');
+    await evaluate(`(async () => {
+        await until(() => control("kernel-size"));
+        const field = control("kernel-size");
+        field.value = "";
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+        await until(() => control("stack.start")?.disabled);
+        await activateFile("workspace.new");
+        await until(() => control("project.tab.2")?.getAttribute("aria-selected") === "true");
+        await activate("project.tab.1");
+        await until(() => control("frames.count")?.textContent === "2 frames");
+        await until(() => control("kernel-size")?.value === "");
+    })()`);
+});
+
+test("dropping the same two physical files twice keeps two included captures", { timeout: 40_000 }, async t => {
+    const { evaluate, page } = await openFixture(t);
+    const files = ["focus-far.png", "focus-near.png"].map(name => join(fixtureFrames, name));
+    for (let attempt = 0; attempt < 2; attempt++) {
+        for (const type of ["dragEnter", "dragOver", "drop"]) {
+            await page("Input.dispatchDragEvent", {
+                x: 200, y: 150, type, data: { items: [], files, dragOperationsMask: 1 },
+            });
+        }
+        await evaluate('until(() => !control("import.files")?.disabled && Number.parseInt(control("frames.count")?.textContent) >= 2)');
+    }
+    assert.equal(await evaluate('control("frames.count").textContent'), "2 frames");
+});
+
+test("a result keeps its completion name and exposes its frozen settings", { timeout: 40_000 }, async t => {
+    const { evaluate } = await openFixture(t);
+    const state = await evaluate(`(async () => {
+        await loadFixtureFrames();
+        await complete(await stack());
+        await activate("alignment");
+        await complete(await stack());
+        await until(() => control("result.1"));
+        const second = control("result.1");
+        const name = second.getAttribute("aria-label");
+        const identity = second.dataset.slintId;
+        const settings = second.getAttribute("aria-description");
+        await activate("result.0.delete");
+        await activate("dialog.delete_result");
+        await until(() => control("result.0")?.dataset.slintId === identity);
+        return [name, control("result.0").getAttribute("aria-label"), settings];
+    })()`);
+    assert.match(state[0], /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/);
+    assert.equal(state[0], state[1]);
+    assert.match(state[2], /Parfait.*2 frames/s);
+});
+
+test("selecting an original disables the toolbar export and keeps row export explicit", { timeout: 40_000 }, async t => {
+    const { evaluate } = await openFixture(t);
+    await evaluate('loadFixtureFrames().then(stack).then(id => complete(id))');
+    await evaluate('activate("frame.0").then(() => until(() => !control("mode.retouch")?.matches(":enabled")))');
+    assert.equal(await evaluate('control("export.start")?.matches(":enabled")'), false);
+    await evaluate('activate("result.0.export").then(() => until(() => control("export.confirm")))');
+});
+
+test("holding the pointer over a result previews the frozen render settings", { timeout: 40_000 }, async t => {
+    const { evaluate, page, failures } = await openFixture(t);
+    const target = await evaluate(`(async () => {
+        await loadFixtureFrames();
+        await setAlignment(false);
+        await complete(await stack());
+        await setAlignment(true);
+        const { x, y, width, height } = control("result.0").getBoundingClientRect();
+        return { x: x + width / 2, y: y + height / 2 };
+    })()`);
+    await page("Input.dispatchMouseEvent", { type: "mouseMoved", ...target });
+    assert.equal(await evaluate('Boolean(control("result.settings-preview"))'), false);
+    const description = await evaluate('until(() => control("result.settings-preview")?.textContent).then(() => control("result.settings-preview").textContent)');
+    assert.match(description, /Parfait.*Alignment off/s);
+    assert.equal(await evaluate('control("alignment").checked'), true);
+    await page("Input.dispatchMouseEvent", { type: "mouseMoved", x: 100, y: 160 });
+    await evaluate('until(() => !control("result.settings-preview"))');
+    assert.deepEqual(failures, []);
+});
+
+test("a plain project save writes linked originals and closes the tab without an export", { timeout: 40_000 }, async t => {
+    const { evaluate, page, failures } = await openFixture(t, `
+        window.showSaveFilePicker = async ({ suggestedName }) => ({
+            name: suggestedName,
+            createWritable: async () => ({
+                write: async data => { window.savedStackDocument = JSON.parse(data); },
+                close: async () => {},
+            }),
+        });
+    `);
+    await evaluate('loadFixtureFrames().then(stack).then(id => complete(id))');
+    const primary = await evaluate('navigator.platform.startsWith("Mac") ? 4 : 2');
+    await pressKey(page, "s", "KeyS", 83, primary);
+    await evaluate('statusIs("Project saved · originals linked")');
+    assert.deepEqual(await evaluate('savedStackDocument.recipe.frames.map(frame => frame.path)'), ["focus-far.png", "focus-near.png"]);
+    await evaluate('activateFile("project.close").then(() => until(() => !control("project.tab.1")))');
+    assert.equal(await evaluate('Boolean(control("confirmation.dialog") || last("export"))'), false);
+    assert.deepEqual(failures, []);
+});
+
+test("a plain save still protects subsequent Retouch edits when closing a background tab", { timeout: 40_000 }, async t => {
+    const { evaluate } = await openFixture(t, `
+        window.showSaveFilePicker = async ({ suggestedName }) => ({
+            name: suggestedName,
+            createWritable: async () => ({ write: async () => {}, close: async () => {} }),
+        });
+    `);
+    await evaluate(`(async () => {
+        await loadFixtureFrames();
+        const render = await stack();
+        await complete(render);
+        await activateFile("project.save");
+        await statusIs("Project saved · originals linked");
+        await activate("mode.retouch");
+        reply(await retouchState(render, 1, [1], true));
+        await until(() => control("retouch.status")?.textContent === "Retouch revision");
+        await activate("project.new");
+        await until(() => control("project.tab.2")?.getAttribute("aria-selected") === "true");
+        await activate("project.close.1");
+        await until(() => control("export.before-transition.retouch"));
+        await activate("dialog.cancel");
+        await until(() => control("project.tab.2")?.getAttribute("aria-selected") === "true");
+    })()`);
+});
+
+test("stopping the current batch render puts it back in the queue", { timeout: 40_000 }, async t => {
+    const { evaluate, failures } = await openFixture(t, `
+        window.showDirectoryPicker = async () => {
+            const original = await fetch("/fixtures/focus-far.png").then(response => response.blob());
+            const file = name => ({ name, kind: "file", getFile: async () => new File([original], name) });
+            const directory = (name, entries) => ({ name, kind: "directory", async *values() { yield* entries; } });
+            return directory("Specimens", [directory("Fern", [file("01.png"), file("02.png")])]);
+        };
+    `);
+    await evaluate(`(async () => {
+        await activateFile("project.import");
+        await until(() => control("batch.choose.1")?.checked);
+        await activate("batch.start");
+        await until(() => last("stack"));
+        const first = last("stack");
+        await activate("batch.stop");
+        await until(() => last("cancel")?.id === first.id);
+        reply({ type: "cancelled", id: first.id });
+        await until(() => control("batch.status.1")?.textContent === "Interrupted");
+        await activate("batch.resume");
+        await until(() => last("stack").id !== first.id);
+    })()`);
+    assert.deepEqual(failures, []);
+});
+
+test("ordinary browser export can confirm the downloaded file without exporting it again", { timeout: 40_000 }, async t => {
+    const { evaluate, failures } = await openFixture(t, 'window.showSaveFilePicker = undefined;');
+    await evaluate(`(async () => {
+        await loadFixtureFrames();
+        await complete(await stack());
+        await startExport();
+        reply({ type: "export", id: last("export").id, bytes: new Uint8Array([1, 2, 3]) });
+        await until(() => control("export.status")?.textContent.startsWith("Download requested"));
+        if (!unsaved()) throw new Error("A request alone should keep the result protected.");
+        await activate("export.acknowledge");
+        await until(() => !unsaved());
+        await activate("export.cancel");
+        await activateFile("project.close");
+        await until(() => !control("project.tab.1"));
+    })()`);
+    assert.equal(await evaluate('requests.filter(request => request.type === "export").length'), 1);
+    assert.deepEqual(failures, []);
+});
+
+test("Export all requests every download from one confirmation without file pickers", { timeout: 40_000 }, async t => {
+    const { evaluate, failures } = await openFixture(t, `
+        window.showDirectoryPicker = undefined;
+        window.showSaveFilePicker = undefined;
+    `);
+    await evaluate(`(async () => {
+        await loadFixtureFrames();
+        const first = await stack();
+        await complete(first);
+        const second = await stack();
+        await complete(second);
+        await activate("export.all");
+        await activate("export.confirm");
+        for (const result of [first, second]) {
+            await until(() => last("export")?.result === result, 4000);
+            reply({ type: "export", id: last("export").id, bytes: new Uint8Array([1, 2, 3]) });
+        }
+        await until(() => control("export.status")?.textContent.includes("Requested 2 downloads"));
+        if (!unsaved()) throw new Error("Download requests alone should keep the results protected.");
+        await activate("export.acknowledge");
+        await until(() => !unsaved());
+    })()`);
+    assert.deepEqual(failures, []);
 });

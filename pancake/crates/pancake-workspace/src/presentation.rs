@@ -4,7 +4,7 @@ use std::error::Error;
 use std::ops::Range;
 use std::time::Duration;
 
-use pancake::config::{AlignmentCorrection, AlignmentMode, BitDepth, JobSettings, Method};
+use pancake::config::{AlignmentMode, BitDepth, JobSettings, Method};
 use pancake::job::{SourcePixel, StackReview};
 use pancake::registration::Transform;
 use pancake_ui::{Accent, LiveMode, follow_start, thumbnail_band};
@@ -60,7 +60,7 @@ pub fn settings(window: &ComponentInstance, base: JobSettings) -> UiResult<JobSe
     let mut settings = JobSettings {
         method,
         alignment,
-        alignment_correction: current_correction(window)?,
+        alignment_correction: None,
         auto_crop: value(window, "crop-checked")?,
         slab_size: 0,
         slab_overlap: 0,
@@ -93,23 +93,23 @@ pub fn settings(window: &ComponentInstance, base: JobSettings) -> UiResult<JobSe
     Ok(settings)
 }
 
-/// Read the explicitly configured shift whether automatic alignment is on or off.
+/// Read framing controls even when a blending field is still being edited.
 /// # Errors
-/// Returns an invalid input binding or malformed shift.
-pub(crate) fn current_correction(
-    window: &ComponentInstance,
-) -> UiResult<Option<AlignmentCorrection>> {
-    let input = value::<SharedString>(window, "alignment-correction")?;
-    Ok(parse_correction(&input)?)
-}
-
-/// Parse an optional shift using the same representation as the processing engine.
-/// # Errors
-/// Returns a malformed shift.
-pub(crate) fn parse_correction(input: &str) -> Result<Option<AlignmentCorrection>, String> {
-    (!input.trim().is_empty())
-        .then(|| input.parse())
-        .transpose()
+/// Returns an invalid framing preference or workspace binding.
+pub fn framing_settings(window: &ComponentInstance, base: JobSettings) -> UiResult<JobSettings> {
+    if value::<bool>(window, "stack-settings-valid")? {
+        return settings(window, base);
+    }
+    Ok(JobSettings {
+        alignment: if value(window, "alignment-enabled")? {
+            AlignmentMode::Auto
+        } else {
+            AlignmentMode::Off
+        },
+        auto_crop: value(window, "crop-checked")?,
+        alignment_correction: None,
+        ..base
+    })
 }
 
 /// Check overlap only after both enabled slab fields are parsed.
@@ -237,7 +237,6 @@ pub fn source_membership(window: &ComponentInstance, included: Vec<bool>) -> UiR
         ModelRc::new(VecModel::from(included)).into(),
     )?;
     window.set_property("review-open", false.into())?;
-    text(window, "alignment-correction", "")?;
     names(window, "review-labels", Vec::new())
 }
 
@@ -613,6 +612,15 @@ pub fn clear_image(window: &ComponentInstance) -> UiResult {
     window.set_property("preview-height", 0_i32.into())?;
     window.set_property("selected-source", (-1_i32).into())?;
     original(window)
+}
+
+/// Expose an unreadable original from the exact worker request.
+/// # Errors
+/// Returns an out-of-range source index or an invalid workspace binding.
+pub fn failed_source(window: &ComponentInstance, index: Option<usize>) -> UiResult {
+    let index = index.map(i32::try_from).transpose()?.unwrap_or(-1_i32);
+    window.set_property("failed-source", index.into())?;
+    Ok(())
 }
 
 /// Publish the real worker's state and acknowledged controls.

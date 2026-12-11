@@ -100,6 +100,8 @@ struct Session {
 /// Immutable stack result and its export state.
 #[derive(Debug)]
 struct Retained {
+    /// Completion name saved with the immutable recipe.
+    name: String,
     /// Cache handle for the original complete computation.
     stack: projects::Cached,
     /// Retouch document identity independent of the result's current row.
@@ -113,14 +115,10 @@ struct Retained {
 /// User-reversible workspace transition.
 #[derive(Debug)]
 enum Transition {
-    /// Discard the current workspace and begin from empty.
-    New,
     /// Close the application window.
     Close,
     /// Close the selected tab, then return to a different project if specified.
     CloseProject(Option<u32>),
-    /// Replace the workspace with one actual recent folder.
-    Replace(PathBuf),
 }
 
 /// Value delivered by the actual native file dialog.
@@ -198,22 +196,11 @@ impl Session {
                 )
             })
             .collect::<Vec<_>>();
-        let contract = contract::load()?;
         let results = self
             .results
             .iter()
-            .enumerate()
-            .map(|(index, result)| {
-                contract
-                    .method(result.stack.settings().method)
-                    .map(|choice| {
-                        SharedString::from(pancake_workspace::delivery::result_label(
-                            &choice.label,
-                            index,
-                        ))
-                    })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+            .map(|result| SharedString::from(result.name.as_str()))
+            .collect();
         if self
             .filmstrip
             .update_sources(window, self.sources.paths())?
@@ -510,6 +497,13 @@ impl Session {
         if !matches!(error.downcast_ref::<JobError>(), Some(JobError::Runtime(_))) {
             self.cpu_retry = None;
         }
+        let failed = match error.downcast_ref::<JobError>() {
+            Some(JobError::Unreadable { frame, .. }) => {
+                self.processing_indices.get(*frame).copied()
+            }
+            _ => None,
+        };
+        view::failed_source(window, failed)?;
         self.restore_live_view(window)?;
         window.set_property("stack-status", SharedString::from("Stack failed").into())?;
         if self.cpu_retry.is_none() {
@@ -689,7 +683,11 @@ impl Session {
         if matches!(dialog.request, FileRequest::ExportFolder) {
             return delivery::folder_result(self, window, outcome);
         }
-        let paths = outcome?;
+        let paths = outcome.inspect_err(|_| {
+            if matches!(dialog.request, FileRequest::SaveProject) {
+                self.pending = None;
+            }
+        })?;
         let Some(first) = paths.first() else {
             self.pending = None;
             return Ok(());
@@ -701,7 +699,9 @@ impl Session {
             }
             FileRequest::OpenFolder => import_chosen_folder(self, window, first),
             FileRequest::ImportBrackets => projects::import(self, window, first),
-            FileRequest::SaveProject => projects::save(self, window, first),
+            FileRequest::SaveProject => projects::save(self, window, first).inspect_err(|_| {
+                self.pending = None;
+            }),
             FileRequest::RelinkProject => projects::relink(self, window, first),
             FileRequest::RelinkBatch(id) => projects::relink_batch(self, window, id, first),
             FileRequest::ExportFolder => Ok(()),
@@ -861,6 +861,7 @@ fn register_workspace_actions(
         ("select-result", select_result),
         ("select-result-view", select_result_view),
         ("import-files", import_files),
+        ("open-demo", open_demo),
         ("import-folder", import_folder),
         ("remove-sources", remove_sources),
         ("remove-selected-sources", remove_selected_sources),
@@ -868,8 +869,6 @@ fn register_workspace_actions(
         ("stack", start),
         ("preview-alignment", preview_alignment),
         ("select-review-frame", select_review_frame),
-        ("preview-alignment-correction", preview_alignment_correction),
-        ("apply-alignment-correction", apply_alignment_correction),
         ("edit-source-order", edit_source_order),
         ("retry-cpu", retry_cpu),
         ("live-view-action", live_view_action),
@@ -885,7 +884,6 @@ fn register_workspace_actions(
         ("preview-sponsor", preview_sponsor),
         ("dismiss-sponsor", dismiss_sponsor),
         ("open-sponsor", open_sponsor),
-        ("new-request", new),
         ("cancel-transition", cancel_transition),
         ("confirm-transition", confirm_transition),
         ("export-before-transition", export_before_transition),
@@ -1180,6 +1178,11 @@ fn import_files(session: &mut Session, window: &ComponentInstance, _: &[Value]) 
     session.open_file_panel(window, Picker::Files, FileRequest::OpenFiles)
 }
 
+/// Install the bundled, already registered two-photo example in its own project.
+fn open_demo(session: &mut Session, window: &ComponentInstance, _: &[Value]) -> UiResult {
+    projects::open_demo(session, window)
+}
+
 /// Open a native directory picker for source imports.
 ///
 /// # Errors
@@ -1203,7 +1206,7 @@ fn import_chosen_folder(
     if imported.files.is_empty() {
         return Err(imported.skipped.message(true).into());
     }
-    add_sources(session, window, &imported.files)?;
+    projects::open_folder(session, window, folder, &imported.files)?;
     session.history.remember(folder)?;
     render_recent(window, &session.history)?;
     view::text(
@@ -1222,12 +1225,13 @@ fn add_sources(session: &mut Session, window: &ComponentInstance, files: &[PathB
     if files.is_empty() {
         return Ok(());
     }
+    let before = projects::source_edit_before(session)?;
     session.sources.add(files)?;
     session.refresh_lists(window)?;
     session.show_first_source(window)?;
     show_error(window, "");
     view::text(window, "source-import-status", "")?;
-    projects::sync(session, window)
+    projects::commit_source_edit(session, window, before)
 }
 
 /// Remove the specific source targeted by its context command.
@@ -1236,8 +1240,9 @@ fn add_sources(session: &mut Session, window: &ComponentInstance, files: &[PathB
 ///
 /// Returns display-binding errors.
 fn remove_sources(session: &mut Session, window: &ComponentInstance, args: &[Value]) -> UiResult {
+    let before = projects::source_edit_before(session)?;
     session.sources.remove(ordinal(args.first())?)?;
-    after_source_removal(session, window)
+    after_source_removal(session, window, before)
 }
 
 /// Remove exactly the frames in the shared selection.
@@ -1252,8 +1257,9 @@ fn remove_selected_sources(
     if indices.is_empty() {
         return Ok(());
     }
+    let before = projects::source_edit_before(session)?;
     session.sources.remove_selected(indices)?;
-    after_source_removal(session, window)
+    after_source_removal(session, window, before)
 }
 
 /// Toggle all sources without changing the viewed frame.
@@ -1266,7 +1272,11 @@ fn toggle_all_sources(session: &mut Session, window: &ComponentInstance, _: &[Va
 /// Rebind shifted ordinals and show the first remaining source, if any.
 /// # Errors
 /// Returns a decoder coordination or workspace binding error.
-fn after_source_removal(session: &mut Session, window: &ComponentInstance) -> UiResult {
+fn after_source_removal(
+    session: &mut Session,
+    window: &ComponentInstance,
+    before: pancake::project::Recipe,
+) -> UiResult {
     session.refresh_lists(window)?;
     if session.sources.paths().is_empty() {
         session.selected = None;
@@ -1274,7 +1284,7 @@ fn after_source_removal(session: &mut Session, window: &ComponentInstance) -> Ui
     } else {
         session.show_first_source(window)?;
     }
-    projects::sync(session, window)
+    projects::commit_source_edit(session, window, before)
 }
 
 /// Read the selected processing device.
@@ -1306,8 +1316,7 @@ fn start(session: &mut Session, window: &ComponentInstance, _: &[Value]) -> UiRe
 /// # Errors
 /// Returns an invalid order, view binding, or worker request.
 fn preview_alignment(session: &mut Session, window: &ComponentInstance, _: &[Value]) -> UiResult {
-    let mut settings = projects::settings(session, window)?;
-    settings.alignment_correction = None;
+    let mut settings = projects::framing_settings(session, window)?;
     settings.check_frames = true;
     launch(session, window, settings)
 }
@@ -1323,55 +1332,6 @@ fn select_review_frame(
     session.compare_frame(window, ordinal(args.first())?)
 }
 
-/// Show a pending manual adjustment in the current comparison without committing it.
-/// # Errors
-/// Returns a stale review, invalid shift, or preview error.
-fn preview_alignment_correction(
-    session: &mut Session,
-    window: &ComponentInstance,
-    _: &[Value],
-) -> UiResult {
-    let review = session
-        .review
-        .as_ref()
-        .ok_or("Open an alignment comparison first.")?;
-    if let Some(request) = review.preview_correction(window)?
-        && let Err(error) = session.filmstrip.compare(&request)
-    {
-        alignment_review::deliver(window, request.id, Err(error.into()))?;
-    }
-    Ok(())
-}
-
-/// Apply an explicitly previewed shift to the bracket for the next stack.
-/// # Errors
-/// Returns a stale original selection, unconfirmed shift, or settings error.
-fn apply_alignment_correction(
-    session: &mut Session,
-    window: &ComponentInstance,
-    _: &[Value],
-) -> UiResult {
-    let review = session
-        .review
-        .as_ref()
-        .ok_or("Open an alignment comparison first.")?;
-    let correction = review.confirmed_correction(window)?;
-    let included = session
-        .sources
-        .paths()
-        .iter()
-        .zip(session.sources.membership())
-        .filter_map(|(path, include)| include.then_some(path));
-    if !review.matches_files(included) {
-        return Err(
-            "The included frames changed. Preview alignment again before applying a shift.".into(),
-        );
-    }
-    view::text(window, "alignment-correction", &correction.to_string())?;
-    window.set_property("review-open", false.into())?;
-    projects::sync(session, window)
-}
-
 /// Rebind order and inclusion together so the same path keeps its membership.
 /// # Errors
 /// Returns a stale frame or failed display binding.
@@ -1385,6 +1345,7 @@ fn edit_source_order(
     };
     let action = SharedString::try_from(action.clone()).map_err(|_| "Invalid frame action.")?;
     let index = ordinal(Some(index))?;
+    let before = projects::source_edit_before(session)?;
     let selected = session.source_selection.indices();
     match action.as_str() {
         "toggle" => session.sources.toggle(index)?,
@@ -1402,7 +1363,7 @@ fn edit_source_order(
         }
     }
     view::source_membership(window, session.sources.membership())?;
-    projects::sync(session, window)
+    projects::commit_source_edit(session, window, before)
 }
 
 /// Retry the failed request with its exact originals and any recorded geometry.
@@ -1706,15 +1667,6 @@ fn open_sponsor(session: &mut Session, window: &ComponentInstance, _: &[Value]) 
     Ok(())
 }
 
-/// Request an empty workspace through the same confirmation boundary.
-///
-/// # Errors
-///
-/// Returns native binding or workspace transition errors.
-fn new(session: &mut Session, window: &ComponentInstance, _: &[Value]) -> UiResult {
-    transition(session, window, Transition::New)
-}
-
 /// Undo a pending prompt without changing the current workspace.
 ///
 /// # Errors
@@ -1759,10 +1711,14 @@ fn save_edits_before_transition(
     window: &ComponentInstance,
     _: &[Value],
 ) -> UiResult {
-    if session.generation.is_none() && session.pending.is_some() && session.retouch.dirty() {
-        delivery::before_leave_retouch(session, window, false)?;
+    if session.generation.is_some() || session.pending.is_none() {
+        return Ok(());
     }
-    Ok(())
+    if session.retouch.dirty() {
+        return delivery::before_leave_retouch(session, window, false);
+    }
+    projects::request_save(session, window)?;
+    set_prompt(window, "")
 }
 
 /// Commit a transition explicitly acknowledged by the user.
@@ -1795,22 +1751,21 @@ fn transition(session: &mut Session, window: &ComponentInstance, action: Transit
         );
     }
     delivery::close_sheet(session, window)?;
-    let unsaved = session
-        .results
-        .iter()
-        .filter(|result| !result.receipts.has_image())
-        .count();
+    let project_saved = projects::saved(session, session.projects.active()?);
+    let unsaved = if project_saved {
+        0
+    } else {
+        session
+            .results
+            .iter()
+            .filter(|result| !result.receipts.has_image())
+            .count()
+    };
     let dirty = unsaved > 0 || session.retouch.dirty();
-    if confirmation(
-        !session.sources.paths().is_empty(),
-        dirty,
-        matches!(action, Transition::Replace(_)),
-    ) {
+    if confirmation(!session.sources.paths().is_empty(), dirty, false) {
         let prompt = match action {
-            Transition::New => "new",
             Transition::Close => "close",
             Transition::CloseProject(_) => "close-project",
-            Transition::Replace(_) => "replace",
         };
         session.pending = Some(action);
         window.set_property("prompt-has-unsaved", dirty.into())?;
@@ -1842,44 +1797,13 @@ fn apply_transition(
     window: &ComponentInstance,
     action: Transition,
 ) -> UiResult {
-    if matches!(action, Transition::Close) {
-        slint::quit_event_loop()?;
-        return Ok(());
-    }
-    if let Transition::CloseProject(previous) = action {
-        return projects::close_tab(session, window, previous);
-    }
-    let mut new_sources = Sources::default();
-    let mut import_status = String::new();
-    if let Transition::Replace(folder) = action {
-        let imported = folder_files(&folder, session.history.profile())?;
-        if imported.files.is_empty() {
-            return Err(imported.skipped.message(true).into());
+    match action {
+        Transition::Close => {
+            slint::quit_event_loop()?;
+            Ok(())
         }
-        new_sources.add(&imported.files)?;
-        import_status = imported.skipped.message(false);
-        session.history.remember(&folder)?;
+        Transition::CloseProject(previous) => projects::close_tab(session, window, previous),
     }
-    session.filmstrip.reset(window)?;
-    session.source_selection.reset(window, 0)?;
-    session.sources = new_sources;
-    session.selected = None;
-    session.results.clear();
-    session.delivery.clear_documents();
-    session.retouch.clear(window)?;
-    session.clear_live_view(window)?;
-    view::text(window, "stack-status", "")?;
-    view::text(window, "source-import-status", &import_status)?;
-    session.previews.clear();
-    session.resident_result = None;
-    session.clear_effect();
-    clear_image(window)?;
-    session.refresh_lists(window)?;
-    render_recent(window, &session.history)?;
-    if !session.sources.paths().is_empty() {
-        session.show_first_source(window)?;
-    }
-    projects::reset_current(session, window)
 }
 
 /// Publish names derived from the committed folder history.
@@ -1940,7 +1864,7 @@ fn open_recent(session: &mut Session, window: &ComponentInstance, args: &[Value]
         .get(ordinal(args.first())?)
         .cloned()
         .ok_or("The recent folder was removed.")?;
-    transition(session, window, Transition::Replace(path))
+    import_chosen_folder(session, window, &path)
 }
 
 /// Reset only the active profile's real folder history.

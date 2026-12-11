@@ -67,10 +67,18 @@ export async function filesFromDrop(transfer, supported) {
         if (entry?.isDirectory) folders.push(droppedFolder(entry));
         else {
             const file = item.getAsFile();
-            if (file) files.push(file);
+            if (file) files.push({
+                file, path: file.name,
+                handle: item.getAsFileSystemHandle?.().catch(() => null),
+            });
         }
     }
-    if (!folders.length) return { picked: plainFiles(transfer.files) };
+    if (!folders.length) {
+        if (!files.length) return { picked: plainFiles(transfer.files) };
+        return { picked: await Promise.all(files.map(async record => ({
+            ...record, handle: await record.handle,
+        }))) };
+    }
     if (folders.length !== 1 || files.length) {
         throw new Error("Drop one folder at a time, or use Import bracket folders.");
     }

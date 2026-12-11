@@ -82,12 +82,8 @@ struct InspectedPixel {
 /// An action that would clear the current workspace.
 #[derive(Clone, Copy, Debug)]
 enum Transition {
-    /// Start an empty workspace.
-    New,
-    /// Close the visible tab, then return to a different project if specified.
+    /// Close a project, optionally returning to the previously active tab.
     CloseProject(Option<u32>),
-    /// Load an explicit recent folder.
-    Recent(usize),
 }
 
 /// Host events admitted by an action bound to the shared Slint view.
@@ -199,6 +195,9 @@ enum Event {
     StackProjectSaved {
         /// Confirmed write or download status.
         message: String,
+        /// The writable stream closed successfully.
+        #[serde(default)]
+        confirmed: bool,
     },
     /// Profile-scoped folder history.
     Recent {
@@ -301,18 +300,6 @@ enum DeliveryEvent {
         #[serde(default)]
         replaced: Vec<u32>,
     },
-    /// The recent folder is authorized through the gesture that began delivery.
-    FolderReady {
-        /// Permission request identity.
-        id: u32,
-    },
-    /// The folder selection or permission prompt could not finish.
-    FolderError {
-        /// Permission request identity.
-        id: u32,
-        /// Browser picker or permission diagnostic.
-        message: String,
-    },
 }
 
 /// One callback bound to the unchanged Slint workspace controls.
@@ -350,10 +337,6 @@ pub(super) struct Session {
     pending: Option<Transition>,
     /// Acknowledged photo deliveries for the pending transition.
     leave_photos_complete: bool,
-    /// Recent folder permission request kept across a sequence of writes.
-    prepared_recent: Option<u32>,
-    /// A browser picker is replacing the entire catalog when it succeeds.
-    replacing: bool,
     /// Last committed theme and requested color.
     appearance: (bool, Accent),
 }
@@ -369,11 +352,8 @@ impl Session {
         ("retry-samples", samples::retry),
         ("load-sample", samples::load),
         ("close-samples", samples::close),
-        ("new-request", |s, w, _| {
-            s.request_transition(w, Transition::New)
-        }),
         ("open-recent", |s, w, args| {
-            s.request_transition(w, Transition::Recent(ordinal(args.first())?))
+            s.open(w, "open-folder", Some(ordinal(args.first())?))
         }),
         ("clear-recent", |s, _, _| {
             send(&s.host, &json!({ "type": "clear-recent" }))
@@ -387,7 +367,6 @@ impl Session {
         }),
         ("confirm-transition", |s, w, _| {
             if let Some(action) = s.pending.take() {
-                s.forget_prepared_folder(w)?;
                 text(w, "prompt", "")?;
                 s.transition(w, action)?;
             }
@@ -424,22 +403,13 @@ impl Session {
         ("toggle-all-sources", |s, w, _| s.selection.toggle_all(w)),
         ("stack", |s, w, _| projects::start(s, w)),
         ("preview-alignment", |s, w, _| {
-            let mut settings = projects::settings(s, w, pancake::config::DevicePreference::Gpu)?;
+            let mut settings = projects::framing_settings(s, w)?;
             settings.check_frames = true;
             settings.alignment_correction = None;
             s.jobs.start(w, &s.host, &s.sources, settings, None)
         }),
         ("select-review-frame", |s, w, args| {
             s.jobs.compare_frame(w, &s.host, ordinal(args.first())?)
-        }),
-        ("preview-alignment-correction", |s, w, _| {
-            s.jobs.preview_correction(w, &s.host)
-        }),
-        ("apply-alignment-correction", |s, w, _| {
-            let correction = s.jobs.confirmed_alignment(w, &s.sources)?;
-            text(w, "alignment-correction", &correction.to_string())?;
-            w.set_property("review-open", false.into())?;
-            projects::sync(s, w)
         }),
         ("edit-source-order", Self::edit_source_order),
         ("pause", |s, _, _| s.jobs.control(&s.host, "pause")),
@@ -516,8 +486,6 @@ impl Session {
             retouch: retouch::Retouch::default(),
             pending: None,
             leave_photos_complete: false,
-            prepared_recent: None,
-            replacing: false,
             appearance,
         }));
         Self::bind(window, &session)?;
@@ -585,15 +553,14 @@ impl Session {
             }
             Event::Version { version } => text(window, "app-version", &version)?,
             Event::Unavailable { message } => self.device_unavailable(window, &message)?,
-            Event::FileCancelled => self.finish_picker(window)?,
+            Event::FileCancelled => Self::finish_picker(window)?,
             Event::FileOpening => return Self::admit_drop(window),
             Event::FileError { message } => {
-                self.finish_picker(window)?;
+                Self::finish_picker(window)?;
                 text(window, "error-message", &message)?;
             }
             Event::Files { sources, folder } => {
-                let replacing = self.replacing;
-                self.finish_picker(window)?;
+                Self::finish_picker(window)?;
                 if value::<bool>(window, "running")? {
                     return Ok(false);
                 }
@@ -603,11 +570,17 @@ impl Session {
                     }
                     return Ok(false);
                 }
-                self.import(window, sources, replacing)?;
+                if folder.is_some() {
+                    projects::open_folder(self, window, sources)?;
+                } else {
+                    let before = projects::source_edit_before(self)?;
+                    self.import(window, sources)?;
+                    projects::remember_source_edit(self, before)?;
+                    projects::sync(self, window)?;
+                }
                 text(window, "error-message", "")?;
                 let message = folder.map_or_else(String::new, |note| note.message(false));
                 text(window, "source-import-status", &message)?;
-                projects::sync(self, window)?;
             }
             Event::Sample { reply } => return samples::receive(self, window, reply, pixels),
             event @ (Event::BracketFiles { .. }
@@ -706,11 +679,11 @@ impl Session {
     fn receive_project_event(&mut self, window: &ComponentInstance, event: Event) -> UiResult {
         match event {
             Event::BracketFiles { sources, leaves } => {
-                self.finish_picker(window)?;
+                Self::finish_picker(window)?;
                 projects::import(self, window, sources, leaves)
             }
             Event::RelinkFiles { sources } => {
-                self.finish_picker(window)?;
+                Self::finish_picker(window)?;
                 projects::relink(self, window, sources)
             }
             Event::StackSession { state } => projects::restore(self, window, &state),
@@ -730,7 +703,9 @@ impl Session {
                     &json!({ "type": "open-tab-editor", "document": document, "viewport": viewport(window)? }),
                 )
             }
-            Event::StackProjectSaved { message } => text(window, "stack-status", &message),
+            Event::StackProjectSaved { message, confirmed } => {
+                projects::finish_save(self, window, &message, confirmed)
+            }
             _ => Ok(()),
         }
     }
@@ -788,16 +763,6 @@ impl Session {
                 self.continue_delivery(window, next)?;
                 self.retain_delivery_receipts()?;
             }
-            DeliveryEvent::FolderReady { id } if self.prepared_recent == Some(id) => {
-                window.set_property("host-busy", false.into())?;
-                self.start_delivery_before_transition(window)?;
-            }
-            DeliveryEvent::FolderError { id, message } if self.prepared_recent == Some(id) => {
-                self.prepared_recent = None;
-                window.set_property("host-busy", false.into())?;
-                text(window, "error-message", &message)?;
-            }
-            DeliveryEvent::FolderReady { .. } | DeliveryEvent::FolderError { .. } => {}
         }
         Ok(())
     }
@@ -861,22 +826,20 @@ impl Session {
     /// Start a browser picker while the invoking click still grants user activation.
     /// # Errors
     /// Returns a Slint binding or browser operation error.
-    fn open(&mut self, window: &ComponentInstance, kind: &str, recent: Option<usize>) -> UiResult {
+    fn open(&self, window: &ComponentInstance, kind: &str, recent: Option<usize>) -> UiResult {
         if value::<bool>(window, "running")? || value::<bool>(window, "host-busy")? {
             return Ok(());
         }
         text(window, "error-message", "")?;
         send(&self.host, &json!({ "type": kind, "recent": recent }))?;
         window.set_property("host-busy", true.into())?;
-        self.replacing = recent.is_some();
         Ok(())
     }
 
     /// Re-enable the controls after the browser's file response.
     /// # Errors
     /// Returns a Slint binding or browser operation error.
-    fn finish_picker(&mut self, window: &ComponentInstance) -> UiResult {
-        self.replacing = false;
+    fn finish_picker(window: &ComponentInstance) -> UiResult {
         window.set_property("host-busy", false.into())?;
         Ok(())
     }
@@ -884,21 +847,12 @@ impl Session {
     /// Validate the entire import before publishing capture order or clearing results.
     /// # Errors
     /// Returns an unsupported file, exceeded input limit, or Slint binding error.
-    fn import(
-        &mut self,
-        window: &ComponentInstance,
-        sources: Vec<Source>,
-        replacing: bool,
-    ) -> UiResult {
+    fn import(&mut self, window: &ComponentInstance, sources: Vec<Source>) -> UiResult {
         let contract = contract::load()?;
         if sources.len() > contract.import_limit {
             return Err("The selection has too many files.".into());
         }
-        let mut combined = if replacing {
-            Vec::new()
-        } else {
-            self.sources.clone()
-        };
+        let mut combined = self.sources.clone();
         let mut known: BTreeSet<_> = combined.iter().map(|file| file.id).collect();
         for source in sources {
             if !source
@@ -924,9 +878,6 @@ impl Session {
                 contract.source_limit
             )
             .into());
-        }
-        if replacing {
-            self.clear(window)?;
         }
         self.install_sources(window, combined)
     }
@@ -992,6 +943,7 @@ impl Session {
     /// # Errors
     /// Returns an invalid command, stale source, or workspace update error.
     fn edit_source_order(&mut self, window: &ComponentInstance, args: &[Value]) -> UiResult {
+        let before = projects::source_edit_before(self)?;
         let [action, index] = args else {
             return Err("Invalid frame command.".into());
         };
@@ -1007,6 +959,7 @@ impl Session {
                 window,
                 self.sources.iter().map(|file| !file.excluded).collect(),
             )?;
+            projects::remember_source_edit(self, before)?;
             return projects::sync(self, window);
         }
         let selected = self.selection.indices();
@@ -1026,6 +979,7 @@ impl Session {
                 window,
                 self.sources.iter().map(|file| !file.excluded).collect(),
             )?;
+            projects::remember_source_edit(self, before)?;
             return projects::sync(self, window);
         }
         let mut sources = self.sources.clone();
@@ -1034,6 +988,7 @@ impl Session {
         self.install_sources(window, sources)?;
         self.selection.replace(window, selected)?;
         self.focus_source(window, focus)?;
+        projects::remember_source_edit(self, before)?;
         projects::sync(self, window)
     }
 
@@ -1061,6 +1016,7 @@ impl Session {
         {
             return Ok(());
         }
+        let before = projects::source_edit_before(self)?;
         let retained = self
             .sources
             .iter()
@@ -1069,6 +1025,7 @@ impl Session {
             .map(|(_, file)| file.clone())
             .collect();
         self.install_sources(window, retained)?;
+        projects::remember_source_edit(self, before)?;
         projects::removed_sources(self, window)
     }
 
@@ -1450,19 +1407,22 @@ impl Session {
     /// # Errors
     /// Returns a Slint binding or browser operation error.
     fn request_transition(&mut self, window: &ComponentInstance, action: Transition) -> UiResult {
-        if value::<bool>(window, "delivery-visible")? || self.prepared_recent.is_some() {
+        if value::<bool>(window, "delivery-visible")? {
             return Ok(());
         }
-        let replacing = matches!(action, Transition::Recent(_));
-        let unsaved = self.jobs.undelivered_count();
+        let unsaved = if projects::saved(self, self.projects.active()?) {
+            0
+        } else {
+            self.jobs.undelivered_count()
+        };
         if confirmation(
             !self.sources.is_empty(),
             self.retouch.dirty() || unsaved > 0,
-            replacing,
+            false,
         ) {
             self.pending = Some(action);
             self.leave_photos_complete = false;
-            self.show_transition_prompt(window, action)
+            self.show_transition_prompt(window)
         } else {
             self.transition(window, action)
         }
@@ -1473,7 +1433,6 @@ impl Session {
     /// Returns a Slint binding or browser operation error.
     fn cancel_transition(&mut self, window: &ComponentInstance, _: &[Value]) -> UiResult {
         let pending = self.pending.take();
-        self.forget_prepared_folder(window)?;
         text(window, "prompt", "")?;
         if let Some(Transition::CloseProject(Some(previous))) = pending {
             projects::select(self, window, previous)?;
@@ -1484,86 +1443,30 @@ impl Session {
     /// Display the affected fused images while keeping editable revisions guarded.
     /// # Errors
     /// Returns a missing Slint transition binding.
-    fn show_transition_prompt(&self, window: &ComponentInstance, action: Transition) -> UiResult {
-        let unsaved = self.jobs.undelivered_count();
+    fn show_transition_prompt(&self, window: &ComponentInstance) -> UiResult {
+        let unsaved = if projects::saved(self, self.projects.active()?) {
+            0
+        } else {
+            self.jobs.undelivered_count()
+        };
         window.set_property("prompt-has-unsaved", (unsaved > 0).into())?;
         window.set_property("prompt-unsaved-count", i32::try_from(unsaved)?.into())?;
         window.set_property("prompt-dirty-retouch", self.retouch.dirty().into())?;
-        text(
-            window,
-            "prompt",
-            match action {
-                Transition::Recent(_) => "replace",
-                Transition::CloseProject(_) => "close-project",
-                Transition::New => "new",
-            },
-        )
+        text(window, "prompt", "close-project")
     }
 
-    /// Act on a resolved workspace transition.
+    /// Close the tab after its pending work is resolved.
     /// # Errors
-    /// Returns a Slint binding or browser operation error.
+    /// Returns an invalid project state or workspace transition error.
     fn transition(&mut self, window: &ComponentInstance, action: Transition) -> UiResult {
-        match action {
-            Transition::New => {
-                self.clear(window)?;
-                self.install_sources(window, Vec::new())
-            }
-            Transition::CloseProject(previous) => projects::close(self, window, previous),
-            Transition::Recent(index) => self.open(window, "open-folder", Some(index)),
-        }
-    }
-
-    /// Clear retained jobs, caches, and result selections together.
-    /// # Errors
-    /// Returns a Slint binding or browser operation error.
-    fn clear(&mut self, window: &ComponentInstance) -> UiResult {
-        self.manual_order = false;
-        if self.projects.has_inactive() {
-            send(
-                &self.host,
-                &json!({ "type": "drop-results", "ids": [], "documents": self.retouch.document_ids() }),
-            )?;
-        }
-        self.retouch.clear(window)?;
-        self.retouch.notify_unsaved(&self.host)?;
-        self.jobs
-            .reset(window, &self.host, self.projects.has_inactive())?;
-        projects::reset(self, window)?;
-        self.previews.clear();
-        self.clear_hover(window)?;
-        view::clear_image(window)?;
-        text(
-            window,
-            "stack-status",
-            if value::<bool>(window, "compute-ready")? {
-                "Idle"
-            } else {
-                "WebGPU unavailable"
-            },
-        )
+        let Transition::CloseProject(previous) = action;
+        projects::close(self, window, previous)
     }
 
     /// Keep the pending action until affected fused images are delivered or acknowledged.
     /// # Errors
     /// Returns a Slint binding or browser operation error.
     fn export_before_transition(&mut self, window: &ComponentInstance, _: &[Value]) -> UiResult {
-        if let Some(Transition::Recent(recent)) = self.pending {
-            if self.prepared_recent.is_some() {
-                return Ok(());
-            }
-            let id = self.jobs.request_id()?;
-            self.prepared_recent = Some(id);
-            window.set_property("host-busy", true.into())?;
-            let preparation = send(
-                &self.host,
-                &json!({ "type": "prepare-recent-export", "id": id, "recent": recent }),
-            );
-            if preparation.is_err() {
-                self.forget_prepared_folder(window)?;
-            }
-            return preparation;
-        }
         self.start_delivery_before_transition(window)
     }
 
@@ -1575,9 +1478,14 @@ impl Session {
         window: &ComponentInstance,
         args: &[Value],
     ) -> UiResult {
-        if self.pending.is_some() && self.retouch.dirty() {
-            self.leave_photos_complete = true;
-            self.export_before_transition(window, args)?;
+        if self.pending.is_some() {
+            if self.retouch.dirty() {
+                self.leave_photos_complete = true;
+                self.export_before_transition(window, args)?;
+            } else {
+                projects::save(self, window, false)?;
+                text(window, "prompt", "")?;
+            }
         }
         Ok(())
     }
@@ -1655,7 +1563,6 @@ impl Session {
     fn dismiss_delivery(&mut self, window: &ComponentInstance, _: &[Value]) -> UiResult {
         if self.jobs.dismiss_delivery(window, &self.host)? {
             self.pending = None;
-            self.forget_prepared_folder(window)?;
         }
         Ok(())
     }
@@ -1664,7 +1571,7 @@ impl Session {
     /// # Errors
     /// Returns a pending transition or Slint binding error.
     fn acknowledge_delivery(&mut self, window: &ComponentInstance, _: &[Value]) -> UiResult {
-        let next = self.jobs.acknowledge_delivery(window)?;
+        let next = self.jobs.acknowledge_delivery(window, &self.host)?;
         self.continue_delivery(window, next)?;
         self.retain_delivery_receipts()
     }
@@ -1717,7 +1624,7 @@ impl Session {
         Ok(())
     }
 
-    /// Resume the actual New or Replace action after finishing the selected sequence.
+    /// Close the requested project after finishing the selected sequence.
     /// # Errors
     /// Returns a workspace transition or Slint binding error.
     fn resume_transition(&mut self, window: &ComponentInstance) -> UiResult {
@@ -1726,26 +1633,7 @@ impl Session {
         }
         if let Some(action) = self.pending.take() {
             text(window, "prompt", "")?;
-            if matches!(action, Transition::Recent(_))
-                && let Some(id) = self.prepared_recent.take()
-            {
-                return self.open(window, "open-prepared-folder", Some(usize::try_from(id)?));
-            }
             self.transition(window, action)?;
-        }
-        Ok(())
-    }
-
-    /// Release the directory handle owned by the cancelled transition.
-    /// # Errors
-    /// Returns a Slint binding or host dispatch error.
-    fn forget_prepared_folder(&mut self, window: &ComponentInstance) -> UiResult {
-        if let Some(id) = self.prepared_recent.take() {
-            window.set_property("host-busy", false.into())?;
-            send(
-                &self.host,
-                &json!({ "type": "forget-prepared-folder", "id": id }),
-            )?;
         }
         Ok(())
     }

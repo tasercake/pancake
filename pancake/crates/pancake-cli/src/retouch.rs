@@ -183,7 +183,7 @@ pub fn stack_project(stack: &pancake::job::StackResult) -> Result<Editor, String
     let recipe = pancake::project::Recipe::new(stack.sources().iter().cloned(), *stack.settings());
     let mut project = pancake::project::Project::new("Stack", recipe.clone());
     project.add_variant(
-        project.next_render_name(stack.settings().method),
+        project.next_render_name(),
         recipe,
         Some(pancake::project::Geometry::from_stack(stack)),
     )?;

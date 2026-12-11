@@ -39,8 +39,8 @@ pub(super) struct Sequence {
     items: VecDeque<Item>,
     /// Confirmed files delivered during this sequence.
     saved: usize,
-    /// Files handed to Downloads without a confirmed output path.
-    requested: usize,
+    /// Exact render identities handed to Downloads without a confirmed output path.
+    pub(super) requested: Vec<u32>,
 }
 
 impl Sequence {
@@ -61,7 +61,7 @@ impl Sequence {
         Ok(
             json!({ "type": "export", "id": id, "result": current.result, "name": name,
                 "mime": artifact.mime(), "suffixes": artifact.suffixes(), "artifact": wire_artifact(artifact),
-                "batch": can_pick_folder.then_some(self.id),
+                "batch": can_pick_folder.then_some(self.id), "download_batch": !can_pick_folder,
             }),
         )
     }
@@ -78,7 +78,7 @@ impl Sequence {
             .items
             .len()
             .saturating_add(self.saved)
-            .saturating_add(self.requested);
+            .saturating_add(self.requested.len());
         text(
             window,
             "delivery-queue-label",
@@ -104,23 +104,32 @@ impl Jobs {
         }
         self.prepare_draft(window, "batch", 0_i32)?;
         let id = self.request_id()?;
+        let current = items.first().is_some_and(|item| item.photo.job.is_none());
         let sequence = Sequence {
             id,
             items: items.into(),
             saved: 0,
-            requested: 0,
+            requested: Vec::new(),
         };
         sequence.present(window)?;
-        text(window, "delivery-title", "Export finished stacks")?;
+        text(
+            window,
+            "delivery-title",
+            if current {
+                "Export all results"
+            } else {
+                "Export finished stacks"
+            },
+        )?;
         text(window, "delivery-name", "")?;
         let (summary, destination) = if self.delivery.can_pick_folder {
             (
-                "Export the fused image for each finished job. Existing files are kept.",
+                "Export the fused images together. Existing files are kept.",
                 "Choose one folder when you export",
             )
         } else {
             (
-                "Export each finished stack using these settings. Review each file as the browser receives it.",
+                "Download the fused images together using these settings.",
                 self.delivery.destination(),
             )
         };
@@ -152,12 +161,12 @@ impl Jobs {
             sequence.saved = sequence.saved.saturating_add(1);
             Some((*id, name.clone()))
         } else {
-            sequence.requested = sequence.requested.saturating_add(1);
+            sequence.requested.push(item.result);
             None
         };
         sequence.present(window)?;
         if sequence.items.is_empty() {
-            if sequence.requested == 0 {
+            if sequence.requested.is_empty() {
                 text(
                     window,
                     "delivery-status",
@@ -169,17 +178,18 @@ impl Jobs {
                     "delivery-status",
                     &format!(
                         "Saved {} files. Requested {} downloads.",
-                        sequence.saved, sequence.requested
+                        sequence.saved,
+                        sequence.requested.len()
                     ),
                 )?;
+                window.set_property("delivery-can-acknowledge", true.into())?;
             }
             send(
                 host,
                 &json!({ "type": "forget-batch-folder", "id": sequence.id }),
             )?;
         }
-        let next =
-            (self.delivery.can_pick_folder && !sequence.items.is_empty()).then_some(artifact);
+        let next = (!sequence.items.is_empty()).then_some(artifact);
         if let Some(result) = self
             .results
             .iter_mut()

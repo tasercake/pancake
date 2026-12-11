@@ -258,7 +258,7 @@ impl BrowserStacker {
                     .map(|_| -> &mut dyn FnMut(LivePreview) { &mut publish_preview }),
             )
             .await
-            .map_err(js_error)?;
+            .map_err(|error| js_stack_error(&error))?;
             if !settings.check_frames {
                 let sources = fingerprints
                     .into_iter()
@@ -983,6 +983,18 @@ fn notify_live_preview(callback: &Function, preview: &LivePreview) {
         &JsValue::from_str(&info.to_string()),
         &bytes,
     ));
+}
+
+/// Carry the failing input ordinal alongside the user-facing diagnostic.
+fn js_stack_error(error: &pancake::job::JobError) -> JsValue {
+    let thrown = js_error(error);
+    if let pancake::job::JobError::Unreadable { frame, .. } = error
+        && let Ok(frame) = u32::try_from(*frame)
+    {
+        let _stored =
+            js_sys::Reflect::set(&thrown, &JsValue::from_str("frame"), &JsValue::from(frame));
+    }
+    thrown
 }
 
 /// Convert a recoverable Rust diagnostic into a JavaScript error.

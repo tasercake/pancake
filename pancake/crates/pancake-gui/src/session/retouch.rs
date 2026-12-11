@@ -110,8 +110,6 @@ enum Work {
     View,
     /// Release the document attached to one deleted result.
     Forget,
-    /// Release every document and retained source reference.
-    Clear,
 }
 
 /// File picker actions reflected on the native and browser workspaces.
@@ -583,7 +581,6 @@ impl Project {
             }
             Work::View => Ok(true),
             Work::Start(..)
-            | Work::Clear
             | Work::Forget
             | Work::Recover
             | Work::Open { .. }
@@ -883,28 +880,6 @@ impl Jobs {
         Ok(())
     }
 
-    /// Release full-resolution projects at the same transition as stack results.
-    ///
-    /// # Errors
-    /// Returns a window or worker communication error.
-    pub(super) fn clear(&mut self, window: &ComponentInstance) -> UiResult {
-        self.close(window)?;
-        self.dirty.clear();
-        self.original_paths.clear();
-        self.revisions.clear();
-        self.project_copies.clear();
-        self.lost_workfiles.clear();
-        self.standalone = false;
-        window.set_property("retouch-standalone", false.into())?;
-        self.send.send(Request {
-            document: PROJECT,
-            viewport: [1, 1],
-            detail: None,
-            work: Work::Clear,
-        })?;
-        Ok(())
-    }
-
     /// Dispose of the removed result's editor without renumbering surviving edits.
     /// # Errors
     /// Returns a closed editor worker channel.
@@ -1134,10 +1109,6 @@ fn run(
     let mut projects = BTreeMap::new();
     let mut pending = None;
     while let Some(mut request) = pending.take().or_else(|| input.recv().ok()) {
-        if matches!(request.work, Work::Clear) {
-            projects.clear();
-            continue;
-        }
         if matches!(request.work, Work::Forget) {
             let _deleted = projects.remove(&request.document);
             continue;

@@ -15,7 +15,8 @@ use pancake::preview::viewport_size;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{EventLoopProxy, Key, Platform, PointerEventButton, WindowEvent};
 use slint::{
-    ComponentHandle as _, EventLoopError, LogicalPosition, Model as _, PhysicalSize, Rgb8Pixel,
+    ComponentHandle as _, EventLoopError, LogicalPosition, Model as _, ModelRc, PhysicalSize,
+    Rgb8Pixel, SharedString,
 };
 use slint_interpreter::{ComponentInstance, Struct, Value};
 
@@ -943,12 +944,15 @@ fn exercise_delivery(
     exercise_retouch_export_routes(&workspace, receive, profile.path())?;
     click(&workspace, 1, &[])?;
     exercise_specialist_delivery(&workspace, receive, profile.path())?;
-    drop(workspace.invoke("new-request", &[])?);
+    drop(workspace.invoke(
+        "project-command",
+        &[Value::String("close".into()), 1_i32.into()],
+    )?);
     if workspace.get_property("prompt-unsaved-count")? != 2_i32.into() {
         return Err("Two unexported results must be reflected in the leave prompt.".into());
     }
     drop(workspace.invoke("close-request", &[])?);
-    if workspace.get_property("prompt")? != Value::String("new".into()) {
+    if workspace.get_property("prompt")? != Value::String("close-project".into()) {
         return Err("A window close must leave the open workspace confirmation in place.".into());
     }
     drop(workspace.invoke("export-before-transition", &[])?);
@@ -1090,8 +1094,9 @@ fn exercise_retouch_export_routes(
     if workspace.get_property("delivery-scope")? != Value::String("retouch".into()) {
         return Err("Current export should address the active edited revision.".into());
     }
+    let edited = result_name(workspace, 1)?;
     if workspace.get_property("delivery-title")?
-        != Value::String("Parfait · 02 · Revision 1".into())
+        != Value::String(format!("{edited} · Revision 1").into())
     {
         return Err(
             "The edited export needs its original stack identity and exact revision.".into(),
@@ -1150,7 +1155,7 @@ fn exercise_retouch_export_routes(
     }
     check_retouch_masks(folder, [photo.width(), photo.height()])?;
     drop(workspace.invoke("delivery-open", &[0_i32.into()])?);
-    if workspace.get_property("delivery-title")? != Value::String("Parfait · 01".into()) {
+    if workspace.get_property("delivery-title")? != result_name(workspace, 0)?.into() {
         return Err("An explicit result export should address its original stack.".into());
     }
     drop(workspace.invoke("delivery-dismiss", &[])?);
@@ -1227,7 +1232,7 @@ fn exercise_specialist_delivery(
     folder: &Path,
 ) -> Result<(), Box<dyn Error>> {
     drop(workspace.invoke("delivery-open", &[0_i32.into()])?);
-    if workspace.get_property("delivery-title")? != Value::String("Parfait · 01".into()) {
+    if workspace.get_property("delivery-title")? != result_name(workspace, 0)?.into() {
         return Err(
             "The export sheet must target the first row while viewing another source.".into(),
         );
@@ -1462,6 +1467,7 @@ fn retouch_native_export_keeps_its_identity_after_result_deletion() -> Result<()
             stack_for_retouch(window, events)?;
             window.set_property("method-index", 1_i32.into())?;
             stack_for_retouch(window, events)?;
+            let kept = result_name(window, 1)?;
             drop(window.invoke(
                 "project-command",
                 &[Value::String("delete-result".into()), 0_i32.into()],
@@ -1472,10 +1478,11 @@ fn retouch_native_export_keeps_its_identity_after_result_deletion() -> Result<()
                 Ok(window.get_property("retouch-ready")? == true.into())
             })?;
             drop(window.invoke("delivery-open-retouch", &[0_i32.into()])?);
+            let stem = pancake_workspace::delivery::render_stem(Path::new("0.png"), &kept);
             if window.get_property("delivery-title")?
-                != Value::String("Parfait · 01 · Revision 0".into())
+                != Value::String(format!("{kept} · Revision 0").into())
                 || window.get_property("delivery-name")?
-                    != Value::String("0-parfait-01-retouched".into())
+                    != Value::String(format!("{stem}-retouched").into())
             {
                 return Err(format!(
                     "Export named a different result: {:?}",
@@ -1486,4 +1493,15 @@ fn retouch_native_export_keeps_its_identity_after_result_deletion() -> Result<()
             Ok(())
         })
     })
+}
+
+/// Read the recorded name of a retained render.
+/// # Errors
+/// Returns an invalid binding or a missing render.
+fn result_name(window: &ComponentInstance, index: usize) -> Result<SharedString, Box<dyn Error>> {
+    let results =
+        pancake_workspace::presentation::value::<ModelRc<SharedString>>(window, "results")?;
+    results
+        .row_data(index)
+        .ok_or_else(|| "Missing retained result.".into())
 }

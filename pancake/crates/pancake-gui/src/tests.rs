@@ -794,8 +794,10 @@ fn file_menu_dismisses_and_dispatches_new() -> Result<(), Box<dyn Error>> {
         exercise_viewer(|workspace, adapter| {
             let new_requests = Rc::new(Cell::new(0_u8));
             let observed = Rc::clone(&new_requests);
-            workspace.set_callback("new-request", move |_| {
-                observed.set(observed.get().saturating_add(1));
+            workspace.set_callback("project-command", move |args| {
+                if args.first() == Some(&Value::String("new".into())) {
+                    observed.set(observed.get().saturating_add(1));
+                }
                 Value::Void
             })?;
             let initial = render(adapter)?;

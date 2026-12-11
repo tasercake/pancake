@@ -312,7 +312,13 @@ impl Alignment {
                     }),
                 )
                 .await?;
-            let image = (frames.load)(anchor).await?.into_rgb()?;
+            let image = (frames.load)(anchor)
+                .await
+                .and_then(Original::into_rgb)
+                .map_err(|message| JobError::Unreadable {
+                    frame: anchor,
+                    message,
+                })?;
             control.checkpoint_async(Stage::Register).await?;
             let reference = make_proxy(device, &image, canvas, scale_factor, budget, false)
                 .await

@@ -218,6 +218,34 @@ fn project_import_and_queue_can_resume_in_a_new_process() -> Result<(), Box<dyn 
     {
         return Err("The queue failed to settle both persisted brackets.".into());
     }
+    check_queue_output_names(&queue)
+}
+
+/// Check that new queue files identify the exact render and its first source.
+/// # Errors
+/// Returns an incomplete queue entry or an incorrect output filename.
+fn check_queue_output_names(
+    queue: &pancake::project::Batch,
+) -> Result<(), Box<dyn std::error::Error>> {
+    for job in queue.jobs() {
+        let project = &queue.tab(job.project)?.document;
+        let variant = project
+            .variants
+            .get(job.result.ok_or("Missing completed render.")?)
+            .ok_or("Missing recorded render.")?;
+        let name = job
+            .output
+            .as_deref()
+            .and_then(Path::file_name)
+            .and_then(std::ffi::OsStr::to_str)
+            .ok_or("Missing output filename.")?;
+        if !name.starts_with("far-")
+            || !variant.name.contains(" UTC")
+            || !name.ends_with(&format!("-job-{:02}.tif", job.id))
+        {
+            return Err(format!("The queue did not name the completed render: {name}").into());
+        }
+    }
     Ok(())
 }
 

@@ -85,10 +85,28 @@ impl Work {
 /// # Errors
 /// Returns an absent result, unavailable cached render or sheet binding failure.
 pub(in crate::session) fn open(session: &mut Session, window: &ComponentInstance) -> UiResult {
+    open_items(session, window, false)
+}
+
+/// Export the current project's fused results using the same destination and settings.
+/// # Errors
+/// Returns an unavailable render or workspace binding error.
+pub(super) fn open_project(session: &mut Session, window: &ComponentInstance) -> UiResult {
+    open_items(session, window, true)
+}
+
+/// Bind the bulk sheet to either the queue or the current project.
+/// # Errors
+/// Returns an unavailable render, destination, or workspace binding.
+fn open_items(session: &mut Session, window: &ComponentInstance, current: bool) -> UiResult {
     if session.delivery.writing() || session.file_panel.is_some() {
         return Ok(());
     }
-    let items = projects::batch_output_items(session)?;
+    let items = if current {
+        projects::project_output_items(session)?
+    } else {
+        projects::batch_output_items(session)?
+    };
     if items.is_empty() {
         return Err("There are no finished stacks available to export.".into());
     }
@@ -107,11 +125,19 @@ pub(in crate::session) fn open(session: &mut Session, window: &ComponentInstance
     });
     super::show_recipe(session, window)?;
     text(window, "delivery-scope", "batch")?;
-    text(window, "delivery-title", "Export finished stacks")?;
+    text(
+        window,
+        "delivery-title",
+        if current {
+            "Export all results"
+        } else {
+            "Export finished stacks"
+        },
+    )?;
     text(
         window,
         "delivery-summary",
-        "Export the fused image for each finished job. Existing files are kept.",
+        "Export the fused images together. Existing files are kept.",
     )?;
     text(window, "delivery-name", "")?;
     window.set_property("delivery-kind", 0_i32.into())?;
@@ -374,7 +400,7 @@ mod tests {
         let result = run(config, &Options::default(), |_| {})?;
         let item = Item {
             job: BatchPhoto {
-                job: 2,
+                job: Some(2),
                 project: 1,
                 variant: 0,
                 label: "Fern · Job 2".into(),

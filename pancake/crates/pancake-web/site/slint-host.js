@@ -116,7 +116,7 @@ export async function open(startup) {
                         batchFolder = { id: command.batch, folder };
                     }
                     command.directory = batchFolder.folder;
-                } else {
+                } else if (!command.download_batch) {
                     destination = await files.chooseDestination(command);
                 }
                 if (publication !== command) return;
@@ -363,7 +363,7 @@ export async function open(startup) {
                         await stream.abort().catch(() => {});
                         throw error;
                     }
-                    receive({ type: "stack-project-saved", message: "Saved " + target.name });
+                    receive({ type: "stack-project-saved", confirmed: true, message: "Project saved · originals linked" });
                 } else {
                     if (downloadUrl) URL.revokeObjectURL(downloadUrl);
                     downloadUrl = URL.createObjectURL(new Blob([state], { type: "application/octet-stream" }));
@@ -374,7 +374,8 @@ export async function open(startup) {
                     receive({ type: "stack-project-saved", message: "Download requested. Check your downloads for the project." });
                 }
             } catch (error) {
-                if (error?.name !== "AbortError") receive({ type: "error", message: diagnostic(error) });
+                const message = error?.name === "AbortError" ? "Project save cancelled." : diagnostic(error);
+                receive({ type: "stack-project-saved", message });
             }
         }
 
@@ -409,12 +410,9 @@ export async function open(startup) {
                 case "restore-result":
                     worker.postMessage({ ...command, sourceIds: command.files, files: command.files.map(files.optionalFile) });
                     break;
-                case "prepare-recent-export": void files.prepareRecent(command.id, command.recent); break;
-                case "forget-prepared-folder": files.forgetPrepared(command.id); break;
                 case "forget-batch-folder":
                     if (batchFolder?.id === command.id) batchFolder = null;
                     break;
-                case "open-prepared-folder": void files.openPreparedFolder(command.recent); break;
                 case "open-samples": void files.samples(); break;
                 case "load-sample": void files.openSample(command.id); break;
                 case "cancel-sample": files.cancelSample(); break;
@@ -442,7 +440,7 @@ export async function open(startup) {
                     window.open("https://github.com/tasercake/pancake/releases/latest", "_blank", "noopener,noreferrer");
                     break;
                 case "export":
-                    if (command.batch != null && batchFolder?.id === command.batch) {
+                    if (command.download_batch || (command.batch != null && batchFolder?.id === command.batch)) {
                         // Rust can advance the queue while handling a previous file's receipt.
                         queueMicrotask(() => { void startExport(command); });
                     } else {

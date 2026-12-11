@@ -1,10 +1,11 @@
 //! Presentation and retention of worker-owned stacks.
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use js_sys::Function;
-use pancake::config::{AlignmentCorrection, JobSettings};
+use pancake::config::JobSettings;
 use pancake::job::StackReview;
 use pancake::project::RenderReplay;
 use serde::Deserialize;
@@ -18,7 +19,6 @@ use super::super::send;
 use super::Source;
 use crate::alignment_review::{self, Review, Source as ReviewSource};
 use crate::contract;
-use crate::delivery::result_label;
 use crate::live::{Frame, LiveView, Navigation, PreviousView};
 use crate::presentation::{self as view, Geometry, UiResult, text, value, viewport};
 
@@ -64,6 +64,10 @@ struct Generation {
 /// A stack whose linear pixels and source geometry remain in the worker.
 #[derive(Debug)]
 pub(super) struct Retained {
+    /// Completion name of the saved recipe, once recorded in the project.
+    name: String,
+    /// First included original used to name this result’s exports.
+    first_source: PathBuf,
     /// The request that produced the result.
     generation: Generation,
     /// Crop and canvas coordinates.
@@ -228,6 +232,8 @@ enum Reply {
         /// A device or browser input limit can be avoided through desktop CPU processing.
         #[serde(default, rename = "needsDesktop")]
         needs_desktop: bool,
+        /// Frame ordinal in the submitted bracket when decoding failed.
+        frame: Option<usize>,
     },
     /// An attempted job control failed.
     ControlError {
@@ -433,12 +439,17 @@ impl Jobs {
                 id,
                 message,
                 needs_desktop,
+                frame,
             } if self.is_active(id) => {
                 if needs_desktop {
                     text(window, "stack-status", "Desktop needed for this stack")?;
                     text(window, "desktop-handoff-note", &message)?;
                     return self.abort(window);
                 }
+                let index = self.active.as_ref().and_then(|generation| {
+                    frame.and_then(|index| generation.indices.get(index).copied())
+                });
+                view::failed_source(window, index)?;
                 return self.stack_failed(window, &message);
             }
             Reply::ControlError { id, message } if self.is_active(id) => {
@@ -592,51 +603,6 @@ impl Jobs {
         Ok(())
     }
 
-    /// Show a draft shift before changing the stack settings.
-    /// # Errors
-    /// Returns an invalid draft or a preview dispatch error.
-    pub(super) fn preview_correction(
-        &self,
-        window: &ComponentInstance,
-        host: &Function,
-    ) -> UiResult {
-        let review = self
-            .review
-            .as_ref()
-            .ok_or("Open an alignment comparison first.")?;
-        if let Some(request) = review.preview_correction(window)? {
-            dispatch_alignment(window, host, &request)?;
-        }
-        Ok(())
-    }
-
-    /// Confirm a previewed shift for the current included originals.
-    /// # Errors
-    /// Returns a stale selection, changed source list, or unconfirmed preview error.
-    pub(super) fn confirmed_alignment(
-        &self,
-        window: &ComponentInstance,
-        sources: &[Source],
-    ) -> UiResult<AlignmentCorrection> {
-        let review = self
-            .review
-            .as_ref()
-            .ok_or("Open an alignment comparison first.")?;
-        let correction = review.confirmed_correction(window)?;
-        if !review.matches_files(
-            sources
-                .iter()
-                .filter(|source| !source.excluded)
-                .map(|source| &source.id),
-        ) {
-            return Err(
-                "The included frames changed. Preview alignment again before applying a shift."
-                    .into(),
-            );
-        }
-        Ok(correction)
-    }
-
     /// Retain a completed result and update the shared viewer.
     /// # Errors
     /// Returns a Slint binding or browser notification error.
@@ -657,7 +623,13 @@ impl Jobs {
         }
         view::settle(window)?;
         let index = self.results.len();
+        let first_source = generation
+            .originals
+            .first()
+            .map_or_else(|| PathBuf::from("pancake"), |source| source.path.clone());
         self.results.push(Retained {
+            name: String::new(),
+            first_source,
             generation,
             geometry,
             embedded_profile,
@@ -1017,7 +989,7 @@ impl Jobs {
     /// Publish exact output choices and receipts without changing the viewer.
     /// # Errors
     /// Returns a binding or browser notification error.
-    fn publish_results(&self, window: &ComponentInstance, host: &Function) -> UiResult {
+    pub(super) fn publish_results(&self, window: &ComponentInstance, host: &Function) -> UiResult {
         view::names(
             window,
             "result-identities",
@@ -1031,10 +1003,7 @@ impl Jobs {
             "results",
             self.results
                 .iter()
-                .enumerate()
-                .map(|(index, entry)| {
-                    SharedString::from(result_label(entry.generation.label.as_str(), index))
-                })
+                .map(|entry| SharedString::from(entry.name.as_str()))
                 .collect(),
         )?;
         self.refresh_delivery_receipts(window)?;
@@ -1081,6 +1050,12 @@ impl Jobs {
             }),
         )?;
         Ok(Some(Retained {
+            name: variant.name.clone(),
+            first_source: variant
+                .recipe
+                .included_paths()
+                .next()
+                .map_or_else(|| PathBuf::from("pancake"), Path::to_path_buf),
             generation: Generation {
                 review_mode: None,
                 id,
@@ -1093,6 +1068,17 @@ impl Jobs {
             review: Some(record.review.clone()),
             receipts: BTreeMap::new(),
         }))
+    }
+
+    /// Bind the retained result to the completion name recorded with its exact recipe.
+    pub(super) fn set_name(&mut self, worker: u32, name: &str) {
+        if let Some(entry) = self
+            .results
+            .iter_mut()
+            .find(|entry| entry.generation.id == worker)
+        {
+            name.clone_into(&mut entry.name);
+        }
     }
 
     /// Worker IDs retained away from the current project.
@@ -1255,36 +1241,6 @@ impl Jobs {
             .map(|entry| &entry.generation)
             .chain(self.active.iter())
             .flat_map(|generation| generation.originals.iter().map(|source| source.id))
-    }
-
-    /// Clear jobs and previews without allowing stale worker replies to change the view.
-    /// # Errors
-    /// Returns a worker dispatch or workspace binding error.
-    pub(super) fn reset(
-        &mut self,
-        window: &ComponentInstance,
-        host: &Function,
-        other_tabs: bool,
-    ) -> UiResult {
-        if other_tabs {
-            let ids = Self::project_ids(&self.results).collect::<Vec<_>>();
-            send(host, &json!({ "type": "drop-results", "ids": ids }))?;
-        } else {
-            send(host, &json!({ "type": "clear" }))?;
-        }
-        let next = self.next;
-        let mut delivery = std::mem::take(&mut self.delivery);
-        delivery.clear();
-        *self = Self {
-            next,
-            delivery,
-            ..Self::default()
-        };
-        view::live_mode(window, None)?;
-        view::names(window, "results", Vec::new())?;
-        view::names(window, "result-identities", Vec::new())?;
-        self.refresh_delivery_receipts(window)?;
-        self.notify_unsaved(host)
     }
 
     /// Allocate a token for the next worker request.

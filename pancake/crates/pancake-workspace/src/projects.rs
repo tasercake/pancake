@@ -66,6 +66,76 @@ impl RestoreHistory {
     }
 }
 
+/// Invalid text stays editable when the photographer visits another project.
+#[derive(Debug, Default)]
+pub struct SettingsDrafts(BTreeMap<u32, Vec<(&'static str, Value)>>);
+
+impl SettingsDrafts {
+    /// Use validated settings for the durable recipe while preserving unfinished input.
+    ///
+    /// # Errors
+    /// Returns a missing workspace binding or a validation failure.
+    pub fn capture(
+        &mut self,
+        window: &ComponentInstance,
+        project: u32,
+        base: JobSettings,
+    ) -> UiResult<JobSettings> {
+        if value::<bool>(window, "stack-settings-valid")? {
+            let _previous = self.0.remove(&project);
+            return crate::presentation::settings(window, base);
+        }
+        let fields = [
+            "method-index",
+            "alignment-enabled",
+            "crop-enabled",
+            "unaligned-crop-enabled",
+            "slab-enabled",
+            "kernel-size",
+            "pyramid-levels",
+            "slab-size",
+            "slab-overlap",
+        ];
+        let draft = fields
+            .into_iter()
+            .map(|name| Ok((name, window.get_property(name)?)))
+            .collect::<UiResult<Vec<_>>>()?;
+        let _previous = self.0.insert(project, draft);
+        Ok(base)
+    }
+
+    /// Restore the working text after installing the project's durable settings.
+    ///
+    /// # Errors
+    /// Returns a missing workspace binding.
+    pub fn restore(&self, window: &ComponentInstance, project: u32) -> UiResult {
+        if let Some(draft) = self.0.get(&project) {
+            for (name, input) in draft {
+                window.set_property(name, input.clone())?;
+            }
+            window.set_property("advanced-visible", true.into())?;
+        }
+        Ok(())
+    }
+
+    /// Forget a closed project's unfinished form.
+    pub fn discard(&mut self, project: u32) {
+        let _discarded = self.0.remove(&project);
+    }
+}
+
+/// Report a bad editable field before an operation that depends on the current settings.
+///
+/// # Errors
+/// Returns an unfinished form or an invalid workspace binding.
+pub fn require_valid_settings(window: &ComponentInstance) -> UiResult {
+    if value::<bool>(window, "stack-settings-valid")? {
+        Ok(())
+    } else {
+        Err("Review the highlighted stack settings first.".into())
+    }
+}
+
 /// Draw the selected project and the persistent state of each batch submission.
 /// # Errors
 /// Returns an invalid stored entry or failed Slint binding.
@@ -128,6 +198,10 @@ pub fn show_results(
                 .unwrap_or(-1_i32);
             Ok(row([
                 ("name", SharedString::from(variant.name.as_str()).into()),
+                (
+                    "settings",
+                    SharedString::from(describe(&variant.recipe)?).into(),
+                ),
                 ("image", image.into()),
                 ("can-rebuild", variant.frozen_geometry().is_ok().into()),
             ]))
@@ -142,6 +216,46 @@ pub fn show_results(
             .into(),
     )?;
     Ok(())
+}
+
+/// Describe what the saved render used without changing the editable bracket.
+/// # Errors
+/// Returns an invalid processing method or workspace contract.
+fn describe(recipe: &Recipe) -> UiResult<String> {
+    use pancake::config::{AlignmentMode, Method};
+    let settings = recipe.settings;
+    let method = &contract::load()?.method(settings.method)?.label;
+    let included = recipe.included_paths().count();
+    let excluded = recipe.frames.len().saturating_sub(included);
+    let framing = if settings.auto_crop {
+        "Trim to shared area"
+    } else {
+        "Full frame"
+    };
+    let alignment = match settings.alignment {
+        AlignmentMode::Auto => "Automatic alignment",
+        AlignmentMode::Off => "Alignment off",
+    };
+    let method_settings = match settings.method {
+        Method::Parfait => format!("Kernel size {}", settings.kernel_size),
+        Method::ExposureFusion => format!("Pyramid levels {}", settings.pyramid_levels),
+    };
+    let slabs = if settings.slab_size > 0 {
+        format!(
+            " · {} frames per slab, {} overlap",
+            settings.slab_size, settings.slab_overlap
+        )
+    } else {
+        " · Slabs off".to_owned()
+    };
+    let first_source = recipe
+        .included_paths()
+        .next()
+        .and_then(|path| path.file_name())
+        .map_or_else(|| "Unavailable".into(), std::ffi::OsStr::to_string_lossy);
+    Ok(format!(
+        "{method} · {included} frames ({excluded} excluded)\n{alignment} · {framing}\n{method_settings}{slabs}\nFirst source: {first_source}"
+    ))
 }
 
 /// Restore the inspector controls from the exact recipe.
@@ -165,13 +279,7 @@ pub fn restore(window: &ComponentInstance, recipe: JobSettings) -> UiResult {
     ] {
         text(window, property, &number.to_string())?;
     }
-    text(
-        window,
-        "alignment-correction",
-        &recipe
-            .alignment_correction
-            .map_or_else(String::new, |shift| shift.to_string()),
-    )
+    Ok(())
 }
 
 /// Interpret an active project control without dropping its stable identity.

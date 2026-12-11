@@ -156,6 +156,46 @@ fn events_confirm_a_written_tiff() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// The photograph from the bundled bracket is stable when the focus sweep is reversed.
+///
+/// # Errors
+/// Returns an execution or encoding error, or a visible order-dependent difference.
+#[test]
+fn reversing_a_focus_bracket_preserves_the_fused_photo() -> Result<(), Box<dyn Error>> {
+    let folder = tempfile::tempdir()?;
+    let render = |name, sources| {
+        let destination = folder.path().join(name);
+        let _encoded = success(
+            cli()
+                .args([
+                    "--cpu",
+                    "--keep-order",
+                    "--alignment-mode",
+                    "off",
+                    "--input",
+                ])
+                .args(sources)
+                .arg("--output")
+                .arg(&destination)
+                .output()?,
+        )?;
+        Ok::<_, Box<dyn Error>>(pancake::image_io::decode(&destination)?)
+    };
+    let [near, far] = frames();
+    let forward = render("forward.tif", [near.clone(), far.clone()])?;
+    let reversed = render("reversed.tif", [far, near])?;
+    if forward.samples().len() != reversed.samples().len()
+        || forward
+            .samples()
+            .iter()
+            .zip(reversed.samples())
+            .any(|(&a, &b)| (a - b).abs() > 2.0 / 65535.0)
+    {
+        return Err("The order of the bracket changed the fused photo.".into());
+    }
+    Ok(())
+}
+
 /// A new project's photograph uses the same full-precision default as an immediate stack.
 ///
 /// # Errors
@@ -483,7 +523,7 @@ fn uncertain_alignment_delivers_with_a_warning() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// Reproduce a deliberate shift from its frozen registration, without re-estimating it.
+/// Reproduce a render from its frozen registration, without re-estimating it.
 /// # Errors
 /// Returns an invalid saved variant or changed replay pixels.
 #[test]
@@ -494,7 +534,6 @@ fn verified_replay_uses_the_recorded_registration() -> Result<(), Box<dyn Error>
     let _rendered = success(
         cli()
             .args(["--cpu", "--keep-order", "--bit-depth", "16"])
-            .args(["--alignment-correction", "2,3.5,-2"])
             .arg("--input")
             .args(frames())
             .arg("--output")
@@ -505,21 +544,8 @@ fn verified_replay_uses_the_recorded_registration() -> Result<(), Box<dyn Error>
     )?;
     let project = pancake::retouch::Document::read_stack_project(std::fs::File::open(workfile)?)?
         .ok_or("Missing frozen stack recipe.")?;
-    let mut recipe = (*project).clone();
-    let variant = recipe
-        .variants
-        .first_mut()
-        .ok_or("Missing corrected variant.")?;
-    if !variant.recipe.settings.auto_crop
-        || variant.geometry.as_ref().is_none_or(|geometry| {
-            let [_, _, width, height] = geometry.crop;
-            [width, height] == geometry.review.canvas
-        })
-    {
-        return Err("The aligned render did not crop its shifted bracket by default.".into());
-    }
-    // Clearing the one-time control leaves the actual applied maps intact.
-    variant.recipe.settings.alignment_correction = None;
+    let recipe = (*project).clone();
+    let variant = recipe.variants.first().ok_or("Missing saved variant.")?;
     let name = variant.name.clone();
     let saved = folder.path().join("recipe.pancake");
     std::fs::write(&saved, recipe.encode()?)?;
@@ -533,7 +559,9 @@ fn verified_replay_uses_the_recorded_registration() -> Result<(), Box<dyn Error>
             .output()?,
     )?;
     if std::fs::read(original)? != std::fs::read(replayed)? {
-        return Err("The verified replay did not reproduce the applied shift and crop.".into());
+        return Err(
+            "The verified replay did not reproduce the recorded alignment and crop.".into(),
+        );
     }
     Ok(())
 }

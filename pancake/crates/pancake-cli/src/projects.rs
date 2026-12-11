@@ -9,12 +9,13 @@ use std::{
 
 use clap::{Args, Subcommand};
 use pancake::{
-    config::{AlignmentCorrection, AlignmentMode, DevicePreference, JobConfig, Method},
+    config::{AlignmentMode, DevicePreference, JobConfig, Method},
     job::{Options, StackResult, run},
     project::{
         Batch, Entry, Project, Recipe, Variant, discard_delivery, discover_bracket_report,
         missing_replacements, publish_delivery, read_document, stage_delivery, write_document,
     },
+    result_export::batch_render_stem,
 };
 
 /// Work with re-runnable stack projects and their persistent queue.
@@ -87,9 +88,6 @@ enum Operation {
         /// Name of a saved result to rebuild.
         #[arg(long)]
         variant: Option<String>,
-        /// Move one included source in the variant's saved geometry.
-        #[arg(long, requires = "variant", value_name = "FRAME,DX,DY")]
-        alignment_correction: Option<AlignmentCorrection>,
         /// Use the CPU on this machine.
         #[arg(long)]
         cpu: bool,
@@ -253,7 +251,6 @@ impl Operation {
                 project,
                 output,
                 variant,
-                alignment_correction,
                 cpu,
                 replace_output,
             } => {
@@ -271,7 +268,7 @@ impl Operation {
                         .collect::<Vec<_>>(),
                     replace_output,
                 )?;
-                let result = render(recipe, variant, cpu, alignment_correction)?;
+                let result = render(recipe, variant, cpu)?;
                 print_warnings(diagnostics, result.warnings())?;
                 let format = pancake::image_io::ExportFormat::from_path(&output)?;
                 let settings = result.settings();
@@ -441,9 +438,7 @@ fn run_queue(
     while let Some(job) = batch.start_next()? {
         save_queue(path, batch)?;
         let prepared = if job.delivery.is_none() {
-            let name = &batch.tab(job.project)?.document.name;
-            let output = directory.join(format!("{}-{}.tif", safe_stem(name), job.id));
-            prepare_job(batch, &job, &output, cpu)
+            prepare_job(batch, &job, &directory, cpu)
         } else {
             Ok(Vec::new())
         };
@@ -488,22 +483,29 @@ fn run_queue(
 fn prepare_job(
     batch: &mut Batch,
     job: &Entry,
-    output: &Path,
+    directory: &Path,
     cpu: bool,
 ) -> Result<Vec<String>, String> {
     let sources: Vec<_> = job.recipe.included_paths().map(Path::to_path_buf).collect();
-    let _new = super::delivery::fused_destination(output, &sources, false)?;
-    let result = render(&job.recipe, None, cpu, None)?;
+    let first = sources
+        .first()
+        .ok_or("The job has no included originals.")?;
+    let result = render(&job.recipe, None, cpu)?;
     let project = batch.project_mut(job.project)?;
+    let name = project.next_render_name();
+    let output = directory.join(format!("{}.tif", batch_render_stem(first, &name, job.id)));
+    let _new = super::delivery::fused_destination(&output, &sources, false)?;
     let mut recipe = job.recipe.clone();
     recipe.settings = *result.settings();
+    let variant = project.variants.len();
     project.add_variant(
-        project.next_render_name(result.settings().method),
+        name,
         recipe,
         Some(pancake::project::Geometry::from_stack(&result)),
     )?;
-    let variant = project.variants.len().saturating_sub(1);
-    let pending = stage_delivery(&result, output, variant)?;
+    let pending = stage_delivery(&result, &output, variant).inspect_err(|_| {
+        let _unpublished = project.variants.pop();
+    })?;
     batch.prepare_delivery(job.id, pending)?;
     Ok(result.warnings().to_vec())
 }
@@ -539,36 +541,17 @@ fn print_warnings(diagnostics: &mut impl Write, warnings: &[String]) -> Result<(
 /// Render an immutable source order without publishing a final file.
 /// # Errors
 /// Returns an invalid recipe, original, geometry, or compute failure.
-fn render(
-    recipe: &Recipe,
-    variant: Option<&Variant>,
-    cpu: bool,
-    correction: Option<AlignmentCorrection>,
-) -> Result<StackResult, String> {
+fn render(recipe: &Recipe, variant: Option<&Variant>, cpu: bool) -> Result<StackResult, String> {
     let mut recipe = recipe.clone();
     if cpu {
         recipe.settings.device = DevicePreference::Cpu;
         recipe.settings.gpu_id = None;
     }
-    if correction.is_some() {
-        recipe.settings.alignment_correction = None;
-    }
     let config = recipe.job(None)?;
-    let config = match (variant, correction) {
-        (Some(variant), Some(correction)) => {
-            let geometry = variant.frozen_geometry()?;
-            let known_sources = geometry
-                .provenance
-                .as_ref()
-                .map(|record| record.sources.clone());
-            let applied = geometry.review.with_alignment_correction(correction)?;
-            config.with_applied_registration(applied, known_sources)
-        }
-        (Some(variant), None) => config.with_frozen_geometry(variant.frozen_geometry()?)?,
-        (None, Some(_)) => {
-            return Err("Choose a saved variant before supplying an alignment correction.".into());
-        }
-        (None, None) => config,
+    let config = if let Some(variant) = variant {
+        config.with_frozen_geometry(variant.frozen_geometry()?)?
+    } else {
+        config
     };
     run(config, &Options::from_env()?, |_| {}).map_err(message)
 }

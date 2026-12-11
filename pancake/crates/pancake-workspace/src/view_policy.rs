@@ -20,7 +20,6 @@ pub(super) fn connect(window: &ComponentInstance) -> Result<(), Box<dyn Error>> 
     window.set_global_callback("WorkspacePolicy", "follow-start", follow)?;
     window.set_global_callback("WorkspacePolicy", "integer-error", integer_error)?;
     window.set_global_callback("WorkspacePolicy", "slab-overlap-error", slab_overlap_error)?;
-    window.set_global_callback("WorkspacePolicy", "correction-error", correction_error)?;
     window.set_global_callback("WorkspacePolicy", "repair-flags", repair_flags)?;
     window.set_global_callback("WorkspacePolicy", "repair-toggle", repair_toggle)?;
     let owner = window.as_weak();
@@ -67,19 +66,6 @@ fn slab_overlap_error(args: &[Value]) -> Value {
             Ok(())
         });
     SharedString::from(result.err().unwrap_or_default()).into()
-}
-
-/// Validate the optional manual shift while editing its source and coordinates.
-fn correction_error(args: &[Value]) -> Value {
-    let [Value::String(input)] = args else {
-        return Value::default();
-    };
-    SharedString::from(
-        presentation::parse_correction(input)
-            .err()
-            .unwrap_or_default(),
-    )
-    .into()
 }
 
 /// Show which originals a typed range includes in the visual frame chooser.

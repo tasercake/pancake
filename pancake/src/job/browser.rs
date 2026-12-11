@@ -141,7 +141,10 @@ async fn execute(
                 }),
             )
             .await?;
-        let first = (frames.load)(0).await?.into_rgb()?;
+        let first = (frames.load)(0)
+            .await
+            .and_then(Original::into_rgb)
+            .map_err(|message| JobError::Unreadable { frame: 0, message })?;
         control.record_canvas()?;
         let resources = stream::Resources {
             bytes: BROWSER_WORKING_BYTES,

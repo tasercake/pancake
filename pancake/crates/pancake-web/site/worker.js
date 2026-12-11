@@ -434,7 +434,7 @@ async function stack({ id, files, settings, sourceIds, background = false, repla
         if (request.cancelled) {
             postMessage({ type: "cancelled", id });
         } else {
-            postMessage({ type: "stack-error", id, message });
+            postMessage({ type: "stack-error", id, message, frame: error?.frame });
         }
     } finally {
         request.task?.free();

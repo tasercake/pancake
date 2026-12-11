@@ -1,14 +1,11 @@
 //! A pre-stack comparison bound to one bracket's checked geometry.
 
-use std::cell::Cell;
-
-use pancake::config::AlignmentCorrection;
 use pancake::job::{FrameReview, StackReview};
 use pancake::preview::AlignmentSample;
-use slint::{Image, SharedString};
+use slint::Image;
 use slint_interpreter::ComponentInstance;
 
-use crate::presentation::{UiResult, current_correction, names, text, value};
+use crate::presentation::{UiResult, names, text, value};
 
 /// One original in the report's processing order.
 #[derive(Debug)]
@@ -24,14 +21,10 @@ pub struct Source<T> {
 /// Frozen report and sources for a deliberate comparison.
 #[derive(Debug)]
 pub struct Review<T> {
-    /// Baseline measurements used to preview a replacement shift.
+    /// Automatic geometry checked before the render.
     report: StackReview,
-    /// Current stack framing when a shift is configured.
-    configured: Option<StackReview>,
     /// Exact original identities matching the report's processing order.
     sources: Vec<Source<T>>,
-    /// Draft that owns the currently requested comparison raster.
-    pending: Cell<Option<AlignmentCorrection>>,
 }
 
 /// A single bounded comparison to generate on the host's preview worker.
@@ -69,30 +62,20 @@ impl<T> Review<T> {
                 })
                 .collect(),
         )?;
-        let configured = current_correction(window)?
-            .map(|correction| report.with_alignment_correction(correction))
-            .transpose()?;
-        let displayed = configured.as_ref().unwrap_or(&report);
-        let count = displayed.frame_warning_count();
-        let summary = match count {
+        let summary = match report.frame_warning_count() {
             0 => format!("{} frames checked", sources.len()),
             1 => "1 frame with warnings".to_owned(),
-            _ => format!("{count} frames with warnings"),
+            count => format!("{count} frames with warnings"),
         };
         text(window, "review-summary", &format!("{mode} · {summary}"))?;
-        publish_crop(window, displayed)?;
-        crate::quality_review::publish(window, Some(displayed), true, |index| {
+        publish_crop(window, &report)?;
+        crate::quality_review::publish(window, Some(&report), true, |index| {
             sources.get(index).map(|source| source.name.clone())
         })?;
-        resources(window, displayed)?;
+        resources(window, &report)?;
         window.set_property("review-selection", (-1_i32).into())?;
         window.set_property("review-open", true.into())?;
-        Ok(Self {
-            report,
-            configured,
-            sources,
-            pending: Cell::new(None),
-        })
+        Ok(Self { report, sources })
     }
 
     /// Resolve a thumbnail against the immutable comparison list.
@@ -115,53 +98,7 @@ impl<T> Review<T> {
         if value::<i32>(window, "review-selection")? == selection {
             return Ok(None);
         }
-        self.pending.set(None);
-        text(window, "review-shift-x", "")?;
-        text(window, "review-shift-y", "")?;
-        let displayed = self.configured.as_ref().unwrap_or(&self.report);
-        publish_crop(window, displayed)?;
-        self.request(window, index, displayed, false)
-    }
-
-    /// Request a new raster on the same canvas for the exact draft movement.
-    /// # Errors
-    /// Returns an invalid draft or a workspace binding error.
-    pub fn preview_correction(
-        &self,
-        window: &ComponentInstance,
-    ) -> UiResult<Option<Request<'_, T>>> {
-        let correction = draft(window)?;
-        let index = usize::try_from(correction.frame().saturating_sub(1))?;
-        let displayed = self.report.with_alignment_correction(correction)?;
-        self.pending.set(Some(correction));
-        publish_crop(window, &displayed)?;
-        self.request(window, index, &displayed, true)
-    }
-
-    /// Confirm only the reviewed movement for the currently displayed frame.
-    /// # Errors
-    /// Returns an unapplied draft or a comparison that is no longer visible.
-    pub fn confirmed_correction(
-        &self,
-        window: &ComponentInstance,
-    ) -> UiResult<AlignmentCorrection> {
-        let correction = draft(window)?;
-        if self.pending.get() != Some(correction)
-            || !value::<bool>(window, "review-open")?
-            || !value::<bool>(window, "review-correction-usable")?
-        {
-            return Err("Preview this shift before using it in a stack.".into());
-        }
-        Ok(correction)
-    }
-
-    /// Check the file membership and order before changing the stack form.
-    #[must_use]
-    pub fn matches_files<'a>(&self, current: impl IntoIterator<Item = &'a T>) -> bool
-    where
-        T: PartialEq + 'a,
-    {
-        self.sources.iter().map(|source| &source.file).eq(current)
+        self.request(window, index)
     }
 
     /// Dispatch the image, caption, and user-visible state as one selection.
@@ -171,11 +108,10 @@ impl<T> Review<T> {
         &self,
         window: &ComponentInstance,
         index: usize,
-        report: &StackReview,
-        corrected: bool,
     ) -> UiResult<Option<Request<'_, T>>> {
         let selection = i32::try_from(index)?;
         let source = self.sources.get(index).ok_or("Unknown alignment source.")?;
+        let report = &self.report;
         let frame = report
             .frames
             .get(index)
@@ -187,17 +123,6 @@ impl<T> Review<T> {
         window.set_property("review-before", Image::default().into())?;
         window.set_property("review-aligned", Image::default().into())?;
         window.set_property("review-selection", selection.into())?;
-        window.set_property("review-can-correct", frame.error.is_none().into())?;
-        window.set_property("review-correction-ready", false.into())?;
-        window.set_property("review-correction-pending", corrected.into())?;
-        if corrected {
-            for (field, snapshot) in [
-                ("review-shift-x", "review-requested-shift-x"),
-                ("review-shift-y", "review-requested-shift-y"),
-            ] {
-                window.set_property(snapshot, value::<SharedString>(window, field)?.into())?;
-            }
-        }
         window.set_property("review-source-index", i32::try_from(source.visible)?.into())?;
         let reference = frame
             .reference
@@ -229,31 +154,6 @@ impl<T> Review<T> {
             },
         }))
     }
-}
-
-/// Parse the shared row's input as a correction for its selected capture.
-/// # Errors
-/// Returns an unknown source ordinal or nonnumeric displacement.
-fn draft(window: &ComponentInstance) -> UiResult<AlignmentCorrection> {
-    let ordinal = value::<i32>(window, "review-selection")?
-        .checked_add(1)
-        .ok_or("Invalid frame number.")?;
-    let ordinal = u32::try_from(ordinal)?;
-    let axis = |name| -> UiResult<f32> {
-        let field = value::<SharedString>(window, name)?;
-        if field.trim().is_empty() {
-            Ok(0.0)
-        } else {
-            field
-                .trim()
-                .parse()
-                .map_err(|_| "Enter a number for each shift.".into())
-        }
-    };
-    Ok(AlignmentCorrection::new(
-        ordinal,
-        [axis("review-shift-x")?, axis("review-shift-y")?],
-    )?)
 }
 
 /// Use exactly the crop that belongs to the currently compared map.
@@ -368,14 +268,9 @@ pub fn deliver(
         Ok([before, aligned]) => {
             window.set_property("review-before", before.into())?;
             window.set_property("review-aligned", aligned.into())?;
-            window.set_property(
-                "review-correction-ready",
-                value::<bool>(window, "review-correction-pending")?.into(),
-            )?;
             text(window, "review-loading", "")
         }
         Err(error) => {
-            window.set_property("review-correction-ready", false.into())?;
             text(window, "review-loading", "Preview unavailable")?;
             text(window, "review-note", &error)
         }

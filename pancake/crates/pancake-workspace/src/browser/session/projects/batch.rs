@@ -70,7 +70,10 @@ pub(super) fn command(
             session.projects.relink_job = Some(id);
             return session.open(window, "relink-stack", None);
         }
-        "batch-retry" => session.projects.profile.batch.retry(id)?,
+        "batch-retry" => {
+            sync(session, window)?;
+            session.projects.profile.batch.retry(id)?;
+        }
         "batch-remove" => {
             let project = session.projects.profile.batch.job(id)?.project;
             session.projects.profile.batch.remove_job(id)?;
@@ -86,6 +89,24 @@ pub(super) fn command(
         persist(session, window)?;
     }
     Ok(())
+}
+
+/// Stop an active submission or withdraw it before the storage acknowledgement.
+/// # Errors
+/// Returns an invalid batch state or failed browser dispatch.
+pub(super) fn stop(session: &mut Session, window: &ComponentInstance) -> UiResult {
+    if let Some(ticket) = &session.projects.background {
+        if ticket.awaiting.is_some() {
+            pause_for_error(session, window, "This stack will restart when you resume.")?;
+            return persist(session, window);
+        }
+        let worker = ticket.worker;
+        super::send(
+            &session.host,
+            &serde_json::json!({ "type": "cancel", "id": worker }),
+        )?;
+    }
+    session.projects.show(window)
 }
 
 /// Start or resume only once the foreground worker is available.
@@ -370,14 +391,14 @@ pub(in crate::browser::session) fn record_output(
     window: &ComponentInstance,
     settled: &BatchDeliverySettled,
 ) -> UiResult {
-    if let Some((receipt, name)) = &settled.confirmed {
-        let photo = &settled.item.photo;
+    let photo = &settled.item.photo;
+    if let (Some(job), Some((receipt, name))) = (photo.job, &settled.confirmed) {
         session
             .projects
             .profile
             .batch
-            .record_output(photo.job, photo.variant, name.into())?;
-        let _previous = session.projects.batch_receipts.insert(*receipt, photo.job);
+            .record_output(job, photo.variant, name.into())?;
+        let _previous = session.projects.batch_receipts.insert(*receipt, job);
         persist(session, window)?;
     }
     Ok(())

@@ -3,6 +3,7 @@
 
 from pathlib import Path
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -132,7 +133,7 @@ def verify_close_confirmation(desktop, window):
 
     open_prompt()
     desktop.key("Shift+Tab")
-    desktop.wait(lambda: desktop.focused("dialog.discard_close"), "focus stays in the confirmation")
+    desktop.wait(lambda: desktop.focused("retouch.save-only"), "focus stays in the confirmation")
     desktop.key("Escape")
     desktop.wait(dismissed, "Escape to dismiss the confirmation and restore focus to File")
 
@@ -254,10 +255,14 @@ def verify_result_actions(desktop):
 
     def restore_button():
         return next((node for node in descendants(desktop.app())
-                     if node.get_name() == "Restore settings for Parfait · 01"), None)
+                     if (node.get_accessible_id() or "").startswith("result.")
+                     and node.get_accessible_id().endswith(".restore")), None)
 
     restore = desktop.wait(restore_button, "Restore settings on the first result")
     restore_id = restore.get_accessible_id()
+    recorded = restore.get_name().removeprefix("Restore settings for ")
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3} UTC", recorded):
+        raise RuntimeError(f"The result should be named by completion time, got {recorded!r}")
     if restore.get_role() != role.PUSH_BUTTON or not restore.grab_focus():
         raise RuntimeError("Restore settings should be an accessible keyboard button")
     desktop.wait(lambda: desktop.focused(restore_id), "focus on Restore settings")
@@ -278,12 +283,12 @@ def verify_result_actions(desktop):
                  "undo restored the original alignment setting")
 
     identity = restore_id.removesuffix(".restore") + ".delete"
-    delete = desktop.entry(identity, role.PUSH_BUTTON, "Delete Parfait · 01")
+    delete = desktop.entry(identity, role.PUSH_BUTTON, f"Delete {recorded}")
     if not delete.grab_focus():
         raise RuntimeError("Delete result should accept keyboard focus")
     desktop.wait(lambda: desktop.focused(identity), "focus on Delete result")
     desktop.key("space")
-    desktop.entry("confirmation.dialog", role.PANEL, "Delete Parfait · 01?")
+    desktop.entry("confirmation.dialog", role.PANEL, f"Delete {recorded}?")
     desktop.key("Escape")
     desktop.wait(lambda: desktop.focused(identity), "cancel returning focus to Delete result")
     desktop.key("Return")
@@ -387,7 +392,7 @@ def verify_source_controls(desktop):
 def verify(pid):
     role = Atspi.Role
     desktop = Desktop(pid)
-    opened = desktop.entry("import.files", role.PUSH_BUTTON, "Open files…")
+    opened = desktop.entry("import.files", role.PUSH_BUTTON, "Add photos…")
     window = subprocess.check_output(["xdotool", "search", "--pid", str(pid), "--name",
                                      "^Pancake Stacker$"], text=True).splitlines()[0]
     subprocess.run(["xdotool", "windowfocus", "--sync", window], check=True)
@@ -423,16 +428,9 @@ def verify(pid):
     desktop.key("Return")
     close_preview = desktop.entry("review.close", role.PUSH_BUTTON, "Close alignment preview")
     desktop.entry("review.frame", role.COMBO_BOX, "Frame to compare")
-    horizontal_shift = desktop.entry("review.shift-x", role.ENTRY, "Move frame horizontally in pixels")
-    desktop.entry("review.shift-y", role.ENTRY, "Move frame vertically in pixels")
-    desktop.entry("review.preview-shift", role.PUSH_BUTTON, "Preview shift")
-    if not horizontal_shift.grab_focus():
-        raise RuntimeError("Horizontal shift should accept keyboard focus")
-    desktop.wait(lambda: desktop.focused("review.shift-x"), "focus on horizontal shift")
-    desktop.key("3", "Return")
-    apply_shift = desktop.entry("review.apply-shift", role.PUSH_BUTTON, "Use shift in next stack")
-    desktop.wait(lambda: apply_shift.get_state_set().contains(Atspi.StateType.SENSITIVE),
-                 "the confirmed comparison enables applying the shift")
+    if any(desktop.control(f"review.{suffix}")
+           for suffix in ("shift-x", "shift-y", "preview-shift", "apply-shift")):
+        raise RuntimeError("Framing still exposes manual alignment controls")
     if not close_preview.grab_focus():
         raise RuntimeError("Close alignment preview should accept accessibility focus")
     desktop.wait(lambda: desktop.focused("review.close"), "focus on Close alignment preview")

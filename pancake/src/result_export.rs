@@ -28,6 +28,67 @@ pub const MAX_WIGGLE_PIXELS: usize = 8 * 1024 * 1024;
 /// Number of evenly spaced camera poses in a complete orbit.
 const WIGGLE_FRAMES: u16 = 24;
 
+/// Suggest a stable filename from the first included original and the result's completion name.
+#[must_use]
+pub fn render_stem(source: &Path, name: &str) -> String {
+    let source = segment(
+        source
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or("pancake"),
+        128,
+    );
+    let prefix = if source.is_empty() {
+        "pancake"
+    } else {
+        &source
+    };
+    format!("{prefix}-{}", segment(name, 48))
+}
+
+/// Suggest a name for an exact queued render, including its job number.
+#[must_use]
+pub fn batch_render_stem(source: &Path, name: &str, job: u32) -> String {
+    format!("{}-job-{job:02}", render_stem(source, name))
+}
+
+/// Suggest a portable, capture-derived filename stem for a result.
+#[must_use]
+pub fn suggest_stem(source: &Path, method: &str, index: usize) -> String {
+    let source = segment(
+        source
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or_default(),
+        128,
+    );
+    let method = segment(&method.to_lowercase(), 48);
+    let source = if source.is_empty() {
+        "pancake"
+    } else {
+        &source
+    };
+    let method = if method.is_empty() { "stack" } else { &method };
+    format!("{source}-{method}-{:02}", index.saturating_add(1))
+}
+
+/// Keep names readable while reserving a bounded byte budget per segment.
+fn segment(label: &str, bytes: usize) -> String {
+    let mut value = String::new();
+    for character in label.chars() {
+        if character.is_alphanumeric() || character == '_' {
+            if value.len().saturating_add(character.len_utf8()) > bytes {
+                break;
+            }
+            value.push(character);
+        } else if !value.is_empty() && !value.ends_with('-') && value.len() < bytes {
+            value.push('-');
+        }
+    }
+    value.truncate(value.trim_end_matches('-').len());
+    value
+}
+
 /// The exact output type and encoding settings chosen before a destination.
 #[derive(Clone, Copy, Debug, serde::Deserialize, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]

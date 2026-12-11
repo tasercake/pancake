@@ -430,6 +430,13 @@ pub enum JobError {
     Cancelled,
     /// The requested compute device could not be initialized.
     Runtime(String),
+    /// An included original could not be read.
+    Unreadable {
+        /// Zero-based index in the submitted bracket.
+        frame: usize,
+        /// Decoder or read failure with the original's name.
+        message: String,
+    },
     /// A complete result could not be produced or published.
     Failed(String),
 }
@@ -439,7 +446,9 @@ impl Display for JobError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Cancelled => formatter.write_str("stack cancelled"),
-            Self::Failed(message) | Self::Runtime(message) => formatter.write_str(message),
+            Self::Failed(message) | Self::Runtime(message) | Self::Unreadable { message, .. } => {
+                formatter.write_str(message)
+            }
         }
     }
 }
@@ -606,7 +615,10 @@ fn execute(
     let mut initial_strip = Vec::new();
     let first = decode_original(initial, &mut initial_strip)
         .and_then(crate::image_io::Original::into_rgb)
-        .map_err(|detail| original_failure(initial, &detail))?;
+        .map_err(|detail| JobError::Unreadable {
+            frame: 0,
+            message: original_failure(initial, &detail),
+        })?;
     control.record_canvas()?;
     let strip_input = !initial_strip.is_empty();
     drop(initial_strip);

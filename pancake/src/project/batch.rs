@@ -341,9 +341,9 @@ impl Batch {
             .ok_or_else(|| "This batch job was removed.".into())
     }
 
-    /// Requeue one failed submission using its exact frozen recipe.
+    /// Requeue one failed submission with the project’s current bracket.
     /// # Errors
-    /// Returns a missing job or a busy project.
+    /// Returns a missing job, a busy project, or a bracket that cannot stack.
     pub fn retry(&mut self, id: u32) -> Result<(), String> {
         let index = self
             .jobs
@@ -353,7 +353,12 @@ impl Batch {
         if self.pending(self.job(id)?.project) {
             return Err("This project already has a stack waiting or running.".into());
         }
+        let original = self.job(id)?;
+        let recipe = self.tab(original.project)?.document.recipe.clone();
+        recipe.validate_stack()?;
         let mut job = self.jobs.remove(index);
+        job.recipe = recipe;
+        job.needs_relink = false;
         job.phase = Phase::Waiting;
         self.jobs.push(job);
         Ok(())

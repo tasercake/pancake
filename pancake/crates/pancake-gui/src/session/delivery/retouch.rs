@@ -7,7 +7,7 @@ use pancake_workspace::delivery::{self, RetouchDraft};
 use pancake_workspace::presentation::{UiResult, ordinal, text, value};
 use slint_interpreter::{ComponentInstance, Value};
 
-use super::{Output, Session, close_sheet, contract, refresh_receipts, show_recipe, show_sheet};
+use super::{Output, Session, close_sheet, refresh_receipts, show_recipe, show_sheet};
 
 /// The prospective output of one document owned by the Retouch actor.
 #[derive(Clone, Copy, Debug)]
@@ -94,23 +94,16 @@ fn begin(
     let result = session
         .results
         .iter()
-        .enumerate()
-        .find(|(_, result)| result.editor == document);
-    let (label, stem, source_folder) = if let Some((index, result)) = result {
-        let method = &contract::load()?
-            .method(result.stack.settings().method)?
-            .label;
+        .find(|result| result.editor == document);
+    let (label, stem, source_folder) = if let Some(result) = result {
         let source = result
             .stack
             .sources()
             .first()
             .ok_or("The result has no original sources.")?;
         (
-            delivery::result_label(method, index),
-            format!(
-                "{}-retouched",
-                delivery::suggest_stem(source, method, index)
-            ),
+            result.name.clone(),
+            format!("{}-retouched", delivery::render_stem(source, &result.name)),
             source.parent(),
         )
     } else if let Some((workfile, name)) = revision
@@ -172,7 +165,7 @@ fn begin(
     window.set_property(
         "delivery-has-profile",
         result
-            .is_some_and(|(_, result)| result.stack.has_profile())
+            .is_some_and(|result| result.stack.has_profile())
             .into(),
     )?;
     window.set_property("delivery-revealable", false.into())?;

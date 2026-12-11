@@ -191,25 +191,6 @@ impl Retouch {
         )
     }
 
-    /// Clear an accepted workspace replacement.
-    ///
-    /// # Errors
-    /// Returns a missing Slint binding error.
-    pub(super) fn clear(&mut self, window: &ComponentInstance) -> UiResult {
-        self.active = None;
-        self.dirty.clear();
-        self.snapshots.clear();
-        self.workfiles.clear();
-        self.unbacked.clear();
-        self.standalone = None;
-        self.opening = None;
-        window.set_property("retouch-active", false.into())?;
-        window.set_property("retouch-standalone", false.into())?;
-        window.set_property("retouch-dirty", false.into())?;
-        window.set_property("retouch-ready", false.into())?;
-        Ok(())
-    }
-
     /// Enter a retained result using the generation already owned by the worker.
     ///
     /// # Errors

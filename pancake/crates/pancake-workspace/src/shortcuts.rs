@@ -33,6 +33,8 @@ enum Scope {
     StackHistory,
     /// Save or navigate history in the active Retouch document.
     Retouch,
+    /// Save the active project, including when a workspace field has focus.
+    SaveProject,
     /// Close the active project tab, including when a workspace field has focus.
     CloseProject,
     /// Request closure of the desktop window through its unsaved-work checks.
@@ -207,9 +209,9 @@ const SHORTCUTS: &[Shortcut] = {
             &[Character('z')],
         ),
         Shortcut::new(
-            "save-retouch",
-            "Save Retouch edits",
-            Scope::Retouch,
+            "save-project",
+            "Save project",
+            Scope::SaveProject,
             Primary,
             &[Character('s')],
         ),
@@ -382,7 +384,7 @@ pub fn pressed(
                     && matches!(window.get_property("can-undo-stack"), Ok(Value::Bool(true))))
         }
         Scope::Retouch => retouch(),
-        Scope::CloseProject => workspace_active(),
+        Scope::SaveProject | Scope::CloseProject => workspace_active(),
         #[cfg(not(target_family = "wasm"))]
         Scope::CloseWindow => true,
         Scope::Viewer => false,

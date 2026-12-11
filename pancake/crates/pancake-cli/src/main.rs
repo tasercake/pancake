@@ -15,8 +15,8 @@ use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use clap::builder::{PossibleValuesParser, TypedValueParser as _};
 use clap::{ArgGroup, Args, CommandFactory as _, Parser, Subcommand, ValueEnum};
 use pancake::config::{
-    AlignmentCorrection, AlignmentMode, AlignmentReference, BitDepth, DevicePreference, JobConfig,
-    JobSettings, Method, options,
+    AlignmentMode, AlignmentReference, BitDepth, DevicePreference, JobConfig, JobSettings, Method,
+    options,
 };
 use pancake::image_io::{ExportFormat, PreparedExport};
 use pancake::job::{Generation, JobControl, JobError, JobState, Options, run_controlled};
@@ -124,9 +124,6 @@ struct Arguments {
     /// Restrict alignment to left,top,right,bottom percentages of the first frame.
     #[arg(long, value_name = "PERCENTAGES", help_heading = "Alignment")]
     alignment_region: Option<String>,
-    /// Move an included frame right and down by signed pixel offsets.
-    #[arg(long, value_name = "FRAME,DX,DY", help_heading = "Alignment")]
-    alignment_correction: Option<AlignmentCorrection>,
     /// Focus measurement window size.
     #[arg(long, value_name = "PIXELS", help_heading = "Stack", help = options::KERNEL_SIZE.description())]
     kernel_size: Option<u32>,
@@ -324,7 +321,6 @@ impl Arguments {
             alignment_region: pancake::config::parse_alignment_region(
                 self.alignment_region.as_deref().unwrap_or_default(),
             )?,
-            alignment_correction: self.alignment_correction,
             check_frames: self.check_frames,
             kernel_size: self.kernel_size.unwrap_or(defaults.kernel_size),
             pyramid_levels: self.pyramid_levels.unwrap_or(defaults.pyramid_levels),

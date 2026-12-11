@@ -10,18 +10,13 @@
 4. Click **1:1** to check fine detail and **Fit** to see the whole image.
 5. Open **Export** for the finished result. Confirm its filename and destination and export a **16-bit TIFF** for editing. Choose **JPEG** for a smaller file to share.
 
-If you have no stack handy, save both sample frames ([near focus](../../assets/quickstart/focus-near.png) and [far focus](../../assets/quickstart/focus-far.png)) and open them together. The sample frames already share a pixel grid, so you can clear **Align images** before stacking them.
+Choose **Try sample photos** in an empty desktop workspace to try the two bundled photos. Select **Start stack** to make the example result.
 
 ## Work on several brackets
 
-**Open folder…** skips subfolders and images recognized as earlier Pancake
-exports in this profile. Open subfolders individually or use **Import bracket
-folders…** to group them as separate stacks. Choose **Open files…** to
-intentionally add a previous export.
+**Open folder…** and **File → Recent folders** open a separate bracket when the current tab has work. Both skip subfolders and recognized Pancake exports. **Add photos…** adds individual files to the current bracket, including a previous export you explicitly select.
 
-Use **+** beside the project tabs to start another stack in the same window.
-Each tab has one bracket, its own settings, and its own results. Use **×**
-on a tab to close that project.
+Choose **File → New stack** or **+** beside the tabs to open a blank bracket. Each tab keeps its own photos, settings, and results. Use **×** to close a tab.
 
 Choose **File → Import bracket folders…** and pick a parent folder with one
 subfolder per focus sweep. The **Batch** inspector opens with the imported
@@ -30,26 +25,24 @@ you want to leave out. To use existing tabs, open **Batch → Choose projects…
 
 Click **Stack 3 projects** (or the count shown) to start, or **Save for later**
 to stage the selection. Batch checks the included photos as it processes each
-bracket. You can look at another project while a stack runs. **Pause after
-current** finishes the active stack.
+bracket. You can look at another project while a stack runs. **Pause after current** finishes the active stack. **Stop current stack** stops it at a safe boundary and puts it back in the waiting queue.
 Click **Resume batch** to continue. If you close Pancake during a stack, its
 row shows that it was interrupted and it starts again on resume.
 
 **View result** opens that job’s exact render, including when its project tab
 was closed. Use **Export finished stacks…** in Batch to choose one folder,
 format, and precision for the finished jobs awaiting delivery. File names
-include the project name and job number. Pancake numbers new copies when a
+include the first source's name, the render timestamp, and the job number. Pancake numbers new copies when a
 name is taken and records each successful write on its job. Cancelling leaves
 the files already saved in place. A completed stack is available
 to export even if it used fallback alignment or could not find a common crop.
 Batch shows those warnings beside the bracket. If a file prevents a stack,
 Batch names it and proceeds to the next bracket. Use **Relink originals…**
-for missing photos, then **Retry** to put the stack back in the batch.
+for missing photos. Fix the bracket or exclude the unreadable source, then use **Retry** to queue it with its current photos and settings.
 Click **Resume batch** when it is paused.
 [CLI batch commands](cli.md#work-with-projects-and-queues)
 
-Use **File → Save project…** for the editable bracket and **File → Open
-project…** to resume it. The project keeps source links, processing order,
+Use **File → Save project…** or **Ctrl+S** (**Cmd+S** on macOS) for the editable bracket. Use **File → Open project…** to resume it. The project keeps source links, processing order,
 exclusions, settings, saved renders, and the edit history when saved from
 Retouch. Keep the project and its original photos together when you move your
 work. Use **Relink originals…** and choose the folder containing the originals
@@ -60,11 +53,13 @@ is missing from the cache, choose **Rebuild result** to recover it using the
 verified originals and recorded alignment. For older results without recorded
 source identities, choose **Restore settings to render again**.
 
-**Results** lists the project's past stacks, including results whose images are
-unavailable on this device. Select the clock icon beside a result and confirm
+**Results** names each stack by its completion time in UTC. Hover over a result
+to see the settings that produced it. Screen readers can read the same settings
+from the result button. On a narrow screen, use the **Results** tab to return to
+saved stacks, including ones whose images are unavailable on this device. Select the clock icon beside a result and confirm
 **Restore settings** to load its settings, frame order, and exclusions. Press
 **Cmd+Z** on macOS or **Ctrl+Z** on Windows and Linux in the Stack workspace to
-return to the settings you were using before the restore.
+return to the settings you were using before the restore. The same shortcut undoes the last source edit.
 
 Use the **×** inside a result's tab and confirm **Delete** to remove that result
 from the project. Save the project to record these changes in its workfile.
@@ -97,7 +92,7 @@ The viewer shows the live composite while the filmstrip marks the source being
 processed. The progress meter advances as Pancake prepares the bracket,
 processes each source, and finalizes the image. **Start stack** checks that
 included files open, checks their dimensions, and records alignment outcomes. If a file
-cannot be read, Pancake names it so you can relink or exclude it and retry.
+cannot be read, use **Exclude and retry** to rerun with the other originals. Relink or replace the unreadable photo if you need it in the stack.
 When a fit is uncertain, Pancake shows the placement it used. Auto can use a
 nearby verified frame's placement across a short gap. On the finished result,
 the status below the viewer summarizes alignment or coverage findings.
@@ -110,10 +105,10 @@ is selected, use **Export result…** or **Stack again** in the Stack inspector.
 ## Export results
 
 Select a named result under **Results** and open **Export**. The export sheet
-shows the selected artifact even if the workspace was showing an original.
+shows the selected artifact. Use the export button on a result row to export it while viewing an original.
 Wiggle shows the first frame of the exported animation. Closing the sheet
 returns to the previous workspace view. Enter a filename, choose an export
-folder for the first delivery, and review the format and effective precision.
+folder for the first delivery, and review the format and effective precision. The suggested filename starts with the first original’s filename stem and includes the result’s completion timestamp.
 Pancake remembers the last successful destination. For a
 fused image, TIFF and PNG offer 8-bit and 16-bit output, JPEG offers adjustable
 quality at 8-bit, and OpenEXR writes 32-bit float linear sRGB. The first included
@@ -149,24 +144,15 @@ file on the result. Use the reveal action to open its location. If an export
 fails, adjust its choices and retry from the same sheet. If you replace the
 only recorded file for an earlier result, that result needs delivery again.
 
-Use **Export all…** to work through the fused images from your retained
-results. When you have unsaved work, Pancake asks for confirmation before you
-start a new workspace or close a project tab or the workspace. It also asks
-before replacing the current source frames from **Recent folders**. Choose
-**Keep working**, press Escape, or click outside the dialog to cancel the action.
+**Export all…** writes the project's fused results with one folder, format, and precision. Save the project to keep its editable settings and original links. Export a TIFF, PNG, or JPEG to get a shareable image.
 
-**Export and continue** delivers the remaining fused images before carrying out
-the requested action. For unsaved Retouch work, **Save project only…** saves the
-editable projects and continues. **Save and export…** saves the projects and
-then offers the remaining fused images.
+Closing a tab with undelivered renders offers **Save project and close…** or **Export and continue**. **Keep working** and Escape return to the project. For unsaved Retouch work, **Save project only…** keeps the editable projects, and **Save and export…** also offers the remaining fused images.
 
 ## Inspect result depth and motion
 
 Select a result and use the buttons in the upper-right corner of the viewer.
 **Stacked** shows the fused photo. **Depth map** shows predicted relative
-depth, with the first focus plane in white and the last in black. For a
-natural sense of depth, load the bracket in order from nearest to farthest
-focus.
+depth.
 
 **Wiggle** renders a circular camera move at the result's full pixel dimensions.
 **Magnitude** adjusts the amount of movement and **Speed** adjusts how quickly
@@ -223,12 +209,6 @@ minimum fusion memory for large originals.
 Pancake chooses the reference automatically and uses the whole image. A loaded
 recipe can supply a reference or constrain alignment to a smaller region.
 [CLI alignment settings](cli.md#choose-settings)
-
-In the alignment comparison, enter horizontal and vertical pixel shifts and
-choose **Preview shift**. Positive values move the photo right and down. Pan or
-zoom in and switch between **Original** and **Stack framing** to inspect the
-same detail. **Use shift in next stack** sets a shift for one included frame.
-Clear **Frame shift** beside the framing controls to remove it.
 
 Pancake Stacker starts in the graphite theme. In **Preferences**, you can choose the
 light theme or enter an accent as a six-digit color such as `#dabb91`. Pancake Stacker
@@ -384,7 +364,7 @@ against the same visible detail in the anchor frame.
 
 If a frame cannot be aligned, Pancake keeps it in the stack at its original
 position or a nearby verified placement. **Preview framing…** shows the
-placement and lets you preview a manual frame shift before stacking again.
+placement used for the render.
 
 ## File formats
 
