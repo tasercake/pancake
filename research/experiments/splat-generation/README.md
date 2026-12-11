@@ -25,10 +25,12 @@ uv run --project bokehforge --frozen python research/experiments/splat-generatio
 uv run --project bokehforge --frozen bokehforge review --splat-model-archive "$archive"
 ```
 
-Stackroom generates splats offline with SANA Sprint, BiRefNet, Zero123++ v1.2,
-and the 504-pixel ZipSplat model. It reconstructs directional Gaussians from six
-posed views and fits degree-two spherical harmonic color with geometry held fixed. The export is a
-standalone Z-up PLY in metres. Its generation receipt records the seed, model
-revisions, effective settings, and PLY digest.
+Stackroom uses SANA Sprint to generate a studio photograph locally. TripoSplat
+infers a 3D Gaussian representation from it. Surface normals determine the
+direction of a broad reflection lobe, and the worker refines color where the
+registered photograph agrees with the rendered surface. The export is a
+standalone degree-two PLY in metres with Z up. Its receipt records the seed,
+model revisions, effective settings, and PLY digest.
 
-The Zero123++ model weights use CC BY-NC 4.0. [Upstream license](https://github.com/SUDO-AI-3D/zero123plus/blob/7d0315c31be6eb906b34cf07d91310f8e12e9b95/README.md#license).
+The pinned TripoSplat inference code and model weights use the MIT license.
+[Upstream license](https://github.com/VAST-AI-Research/TripoSplat/blob/d8db9e018b413dd9c4a9fe22463781bf98e8e68d/LICENSE).

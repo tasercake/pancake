@@ -15,9 +15,16 @@ from time import monotonic
 from urllib.request import urlopen
 
 from runtime import (
-    MATTE_REPO, MATTE_REVISION, PIPE_REPO, PIPE_REVISION, PIPE_SHA256, SANA_REPO, SANA_REVISION,
-    ZIP_REPO, ZIP_REVISION, ZIP_WEIGHT_FILE, ZIP_WEIGHT_REPO, ZIP_WEIGHT_REVISION, ZIP_WEIGHT_SHA256,
-    ZERO_COMPONENTS, ZERO_REPO, ZERO_REVISION, ModelRuntime, sha256,
+    SANA_REPO,
+    SANA_REVISION,
+    TRIPO_COMPONENTS,
+    TRIPO_MODULES,
+    TRIPO_REPO,
+    TRIPO_REVISION,
+    TRIPO_SOURCE,
+    TRIPO_SOURCE_REVISION,
+    ModelRuntime,
+    sha256,
 )
 
 
@@ -26,54 +33,47 @@ def stage(message):
 
 
 def prepare(runtime):
-    from huggingface_hub import hf_hub_download, snapshot_download
+    from huggingface_hub import snapshot_download
 
-    photo, views = runtime.photo, runtime.views
     stage("Downloading SANA Sprint")
-    snapshot_download(SANA_REPO, revision=SANA_REVISION, local_dir=photo / "sana", token=False,
-                      allow_patterns=["model_index.json", "*.json", "*.model", "*.safetensors", "LICENSE*"])
-    stage("Downloading BiRefNet")
-    snapshot_download(MATTE_REPO, revision=MATTE_REVISION, local_dir=photo / "matte", token=False,
-                      allow_patterns=["model.safetensors", "config.json", "birefnet.py", "BiRefNet_config.py"])
-    stage("Downloading Zero123++")
-    snapshot_download(ZERO_REPO, revision=ZERO_REVISION, local_dir=views / "weights", token=False,
-                      allow_patterns=["*.json", "*.safetensors", "tokenizer/merges.txt"])
-    hf_hub_download(PIPE_REPO, "pipeline.py", revision=PIPE_REVISION, local_dir=views, token=False)
-    stage("Downloading ZipSplat weights")
-    hf_hub_download(ZIP_WEIGHT_REPO, ZIP_WEIGHT_FILE, revision=ZIP_WEIGHT_REVISION, local_dir=views, token=False)
-    stage("Checking ZipSplat source")
-    checkout = views / "ZipSplat"
-    if not checkout.exists():
-        with TemporaryDirectory(prefix=".zipsplat-", dir=views) as work:
-            clone = Path(work) / "checkout"
-            subprocess.run(["git", "clone", "--filter=blob:none", "--no-checkout",
-                            f"https://github.com/{ZIP_REPO}.git", str(clone)], check=True)
-            subprocess.run(["git", "-C", str(clone), "sparse-checkout", "set", "--no-cone",
-                            "/zipsplat/", "/LICENSE"], check=True)
-            subprocess.run(["git", "-C", str(clone), "checkout", "--detach", ZIP_REVISION], check=True)
-            clone.rename(checkout)
-    actual = subprocess.check_output(["git", "-C", str(checkout), "rev-parse", "HEAD"], text=True).strip()
-    if actual != ZIP_REVISION:
-        raise ValueError(f"Expected ZipSplat at {ZIP_REVISION}; found {actual}")
-
-    stage("Verifying model files")
-    digests = {views / "pipeline.py": PIPE_SHA256, views / ZIP_WEIGHT_FILE: ZIP_WEIGHT_SHA256}
-    digests.update({views / "weights" / name: digest for name, digest in ZERO_COMPONENTS.items()})
-    for path, expected in digests.items():
-        if sha256(path) != expected:
-            raise ValueError(f"Digest mismatch at {path}")
-
-    stage("Installing the prompt parser and image dependencies")
-    parser_env = photo / "subject-parser/venv"
-    if not (parser_env / "bin/python").is_file():
-        subprocess.run(["uv", "venv", "--python", "3.11.9", str(parser_env)], check=True)
-    subprocess.run(["uv", "pip", "sync", "--python", str(parser_env / "bin/python"),
-                    str(Path(__file__).with_name("requirements-subject-parser.txt"))], check=True)
-    subprocess.run(["uv", "pip", "install", "--no-deps", "--python", sys.executable, "--target",
-                    str(photo / "python-deps"), "kornia==0.8.2", "kornia-rs==0.1.9"], check=True)
+    snapshot_download(
+        SANA_REPO,
+        revision=SANA_REVISION,
+        local_dir=runtime.photo / "sana",
+        token=False,
+        allow_patterns=["model_index.json", "*.json", "*.model", "*.safetensors", "LICENSE*"],
+    )
+    stage("Downloading TripoSplat")
+    weights = runtime.shape / "weights"
+    snapshot_download(
+        TRIPO_REPO,
+        revision=TRIPO_REVISION,
+        local_dir=weights,
+        token=False,
+        allow_patterns=[*TRIPO_COMPONENTS, "LICENSE*"],
+    )
+    stage("Verifying TripoSplat weights")
+    for name, expected in TRIPO_COMPONENTS.items():
+        if sha256(weights / name) != expected:
+            raise ValueError(f"Digest mismatch for {name}")
+    stage("Installing TripoSplat inference code")
+    code = runtime.shape / "code"
+    code.mkdir(exist_ok=True)
+    with TemporaryDirectory(dir=code) as staging:
+        for name, expected in TRIPO_MODULES.items():
+            destination = code / name
+            if destination.is_file() and sha256(destination) == expected:
+                continue
+            url = f"https://raw.githubusercontent.com/{TRIPO_SOURCE}/{TRIPO_SOURCE_REVISION}/{name}"
+            pending = Path(staging) / name
+            with urlopen(url, timeout=60) as response:
+                pending.write_bytes(response.read())
+            if sha256(pending) != expected:
+                raise ValueError(f"Digest mismatch for {name}")
+            pending.replace(destination)
     if missing := runtime.missing():
         raise FileNotFoundError(f"The pinned runtime is incomplete. Missing {missing[0]}")
-    print(f"Prepared the prompt-to-splat models at {views.parent}")
+    print(f"Prepared the prompt-to-splat models at {runtime.archive}")
 
 
 # NVIDIA CUDA 12.5.1 redistributable manifest.
@@ -166,7 +166,7 @@ def bootstrap(runtime):
         # Hub uses tqdm for both HTTP and Xet byte callbacks. Enable these even on
         # the job pipe and terminate the stage before any terminal cursor escapes.
         env.update(TQDM_POSITION="-1", TQDM_MININTERVAL="1",
-                   TQDM_BAR_FORMAT="STACKROOM_STAGE Downloading {desc} ({percentage:.0f}%)\n")
+                   TQDM_BAR_FORMAT="STACKROOM_STAGE {desc} ({n_fmt}/{total_fmt}{unit})\n")
         subprocess.run([*command, "--models"], env=env, check=True)
         runtime.pending_models.unlink()
     if not runtime.environment().get("BOKEHFORGE_GSPLAT_EXTENSION"):

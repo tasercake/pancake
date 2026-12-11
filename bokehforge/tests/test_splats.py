@@ -12,7 +12,7 @@ from bokehforge.review.events import Events
 from bokehforge.review.server import ReviewServer
 from bokehforge.review.splat_library import GAUSSIAN_PROPERTIES, load_asset, ply_count
 from bokehforge.review.splat_models.calibration import fields, raw_rows
-from bokehforge.review.splat_models.harmonics import basis, directional_rotation, sampling_directions
+from bokehforge.review.splat_models.harmonics import DC, basis, directional_rotation, estimate_radiance, sampling_directions
 from bokehforge.review.splat_models.prompt import prompt_request
 from bokehforge.review.splats import Splats
 
@@ -51,6 +51,19 @@ def test_second_order_radiance_rotates_with_the_object():
     transformed = directional_rotation(rotation, 2) @ coefficients
     np.testing.assert_allclose(basis(directions)[:, 1:9] @ transformed,
                                basis(directions @ rotation)[:, 1:9] @ coefficients, atol=1e-12)
+
+
+def test_surface_lobe_preserves_source_view_with_uniform_opacity():
+    points = np.random.default_rng(82).uniform(-.25, .25, (80, 3))
+    points[:, 2] *= .02
+    dc = np.full_like(points, .3)
+    camera = np.array([.1, -.2, 2.])
+    coefficients = estimate_radiance(points, dc, np.ones(len(points)), camera)
+    directions = points - camera
+    directions /= np.linalg.norm(directions, axis=1, keepdims=True)
+    reconstructed = (basis(directions)[:, :9, None] * coefficients).sum(axis=1)
+    np.testing.assert_allclose(reconstructed, DC * dc, atol=1e-7)
+    assert np.all(np.linalg.norm(coefficients[:, 4:], axis=(1, 2)) > 0)
 
 
 def test_library_excludes_mesh_plys(tmp_path):
@@ -137,7 +150,7 @@ request = Path(sys.argv[1])
 job = json.loads(request.read_text())["job"]
 assert set(job) == {{"model_paths", "prompt", "seed"}}
 assert job["prompt"] == "A 32 mm jewel beetle" and 0 <= job["seed"] < 2**32
-print("STACKROOM_STAGE Reconstructing Gaussians from the posed views", flush=True)
+print("STACKROOM_STAGE Inferring octree geometry and Gaussian appearance", flush=True)
 output = request.parent / "native.ply"
 copyfile({str(raw)!r}, output)
 request.with_name("generation.json").write_text(json.dumps({{
@@ -198,7 +211,7 @@ path.touch()
         app.refresh()
         assert app.assets()["assets"] == [asset]
         stages = [item["stage"] for snapshot in snapshots for item in snapshot["jobs"] if item["id"] == job["id"]]
-        assert stages.index("Downloading the pinned models") < stages.index("Reconstructing Gaussians from the posed views")
+        assert stages.index("Downloading the pinned models") < stages.index("Inferring octree geometry and Gaussian appearance")
         complete.clear()
         again = app.start({"prompt": "A 32 mm jewel beetle"})
         assert complete.wait(timeout=20)
