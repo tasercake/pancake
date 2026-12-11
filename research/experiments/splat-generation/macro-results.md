@@ -11,19 +11,19 @@ uv run --project bokehforge --frozen python research/experiments/splat-generatio
 
 The pilot compared Stackroom's original six-view ZipSplat output, a surface carved from the generated silhouettes with visibility-weighted color, and a differentiable degree-two color fit on the learned geometry. On the beetle, the carved surface lost fine appendages and had large color patches. The degree-two fit reduced the six-view interior color objective from 0.00273 to 0.00254. Pilot outputs were excluded from the measured baseline.
 
-| Fixed case | Degree-two baseline | Split and refine | Photo registration | Image-to-octree |
-| --- | ---: | ---: | ---: | ---: |
-| Jewel beetle | 16 | 18 | 19 | 54 |
-| Watch movement | 24 | 15 | 18 | 21 |
-| Raspberry | 34 | 30 | 32 | 37 |
-| Glass marble | 27 | 21 | 24 | 50 |
-| Down feather | 36 | 38 | 39 | 44 |
-| Morel mushroom | 22 | 31 | 11 | 29 |
-| Steel nut | 27 | 18 | 12 | 18 |
-| Snail shell | 35 | 35 | 44 | 45 |
-| Frayed rope | 16 | 20 | 22 | 43 |
-| Amethyst | 59 | 48 | 53 | 54 |
-| **Minimum** | **16** | 15 | 11 | 18 |
+| Fixed case | Degree-two baseline | Split and refine | Photo registration | Image-to-octree | Ray-traced surface |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Jewel beetle | 16 | 18 | 19 | 54 | 50 |
+| Watch movement | 24 | 15 | 18 | 21 | 23 |
+| Raspberry | 34 | 30 | 32 | 37 | 33 |
+| Glass marble | 27 | 21 | 24 | 50 | 8 |
+| Down feather | 36 | 38 | 39 | 44 | 19 |
+| Morel mushroom | 22 | 31 | 11 | 29 | 16 |
+| Steel nut | 27 | 18 | 12 | 18 | 29 |
+| Snail shell | 35 | 35 | 44 | 45 | 21 |
+| Frayed rope | 16 | 20 | 22 | 43 | 27 |
+| Amethyst | 59 | 48 | 53 | 54 | 44 |
+| **Minimum** | **16** | 15 | 11 | 18 | 8 |
 
 The beetle lost leg structure and its cuticle smeared at macro scale. The rope's conditioning image already depicted a compact knot-like form. The beetle and rope define the baseline score under [the asset rubric](../../../bokehforge/docs/research/synth-asset-grading.md).
 
@@ -32,3 +32,5 @@ The split-and-refine trial subdivided broad Gaussians along their two largest ax
 The photo-registration trial changed the studio prompt to request an oblique lengthwise view. It registered the full generated studio image against the splats and used forward/backward flow agreement to weight extra high-resolution color and geometry updates. All ten assets used the registered image. The morel fell to 11 and the nut to 12. The trial was rejected.
 
 The image-to-octree trial used TripoSplat to predict 262,144 Gaussians directly from a generated SANA image. It estimated surface normals from nearby opaque samples, projected a broad reflection lobe into SH2 and fitted diffuse color to the registered input photograph. The nut defined the new minimum of 18. The generator was installed in Stackroom.
+
+The mesh trial inferred shape and material voxels with TRELLIS.2 at 512 resolution, sampled 393,216 surface Gaussians and projected ray-traced studio lighting into SH3. The steel nut improved to 29. The glass marble scored 8, bringing the minimum below the installed generator.
