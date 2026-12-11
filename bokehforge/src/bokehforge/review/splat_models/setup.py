@@ -19,6 +19,7 @@ from runtime import (
     CAPTION_FILES,
     CAPTION_REPO,
     CAPTION_REVISION,
+    SANA_FILES,
     SANA_REPO,
     SANA_REVISION,
     TRIPO_COMPONENTS,
@@ -45,7 +46,7 @@ def prepare(runtime):
         revision=SANA_REVISION,
         local_dir=runtime.photo / "sana",
         token=False,
-        allow_patterns=["model_index.json", "*.json", "*.model", "*.safetensors", "LICENSE*"],
+        allow_patterns=list(SANA_FILES),
     )
     stage("Downloading the local specimen-description model")
     snapshot_download(

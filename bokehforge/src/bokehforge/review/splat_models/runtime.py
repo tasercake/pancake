@@ -9,6 +9,23 @@ from pathlib import Path
 
 SANA_REPO = "Efficient-Large-Model/Sana_Sprint_1.6B_1024px_diffusers"
 SANA_REVISION = "19683c58b7ea290e55cedd8950ae1d86ada7ef96"
+SANA_FILES = (
+    "LICENSE",
+    "model_index.json",
+    "scheduler/scheduler_config.json",
+    "text_encoder/config.json",
+    "text_encoder/model-00001-of-00002.safetensors",
+    "text_encoder/model-00002-of-00002.safetensors",
+    "text_encoder/model.safetensors.index.json",
+    "tokenizer/special_tokens_map.json",
+    "tokenizer/tokenizer.json",
+    "tokenizer/tokenizer.model",
+    "tokenizer/tokenizer_config.json",
+    "transformer/config.json",
+    "transformer/diffusion_pytorch_model.safetensors",
+    "vae/config.json",
+    "vae/diffusion_pytorch_model.safetensors",
+)
 CAPTION_REPO = "black-forest-labs/FLUX.2-klein-4B"
 CAPTION_REVISION = "e7b7dc27f91deacad38e78976d1f2b499d76a294"
 CAPTION_FILES = (
@@ -117,18 +134,14 @@ class ModelRuntime:
     def missing(self):
         photo = (
             *(f"caption/{name}" for name in CAPTION_FILES),
-            "sana/model_index.json",
-            "sana/text_encoder/model-00001-of-00002.safetensors",
-            "sana/text_encoder/model-00002-of-00002.safetensors",
-            "sana/transformer/diffusion_pytorch_model.safetensors",
-            "sana/vae/diffusion_pytorch_model.safetensors",
+            *(f"sana/{name}" for name in SANA_FILES),
         )
         shape = [
             *(self.shape / "code" / name for name in TRIPO_MODULES),
             *(self.shape / "weights" / name for name in TRIPO_COMPONENTS),
         ]
         files = [self.python, *(self.photo / name for name in photo), *shape]
-        return [str(path) for path in files if not path.exists()]
+        return [str(path) for path in files if not path.is_file()]
 
     def job_settings(self):
         return {"photo": str(self.photo), "shape": str(self.shape)}
