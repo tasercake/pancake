@@ -274,7 +274,10 @@ $("splat-form").addEventListener("submit", async (event) => {
   submitting = true;
   generationState();
   try {
-    await request("/api/splats/batches", { prompt: prompt.value.trim() });
+    const input = { prompt: prompt.value.trim() };
+    const seed = $("splat-seed");
+    if (seed.value !== "") input.seed = seed.valueAsNumber;
+    await request("/api/splats/batches", input);
     formMessage("Generation queued.");
   } catch (error) {
     formMessage(error.message, true);

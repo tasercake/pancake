@@ -27,8 +27,8 @@ EXAMPLE_PROMPTS = {
 
 
 def prompt_request(form):
-    if not isinstance(form, dict) or set(form) != {"prompt"} or not isinstance(form["prompt"], str):
-        raise ValueError("Send a text prompt as the only generation input.")
+    if not isinstance(form, dict) or form.keys() - {"prompt", "seed"} or not isinstance(form.get("prompt"), str):
+        raise ValueError("Send a text prompt and, optionally, a seed.")
     prompt = form["prompt"].strip()
     if not prompt or len(prompt) > PROMPT_LIMIT:
         raise ValueError(f"Enter a prompt of 1 to {PROMPT_LIMIT} characters.")
@@ -40,7 +40,13 @@ def prompt_request(form):
         extent = float(number) * factor
         if not .5 <= extent <= 300:
             raise ValueError("Describe a subject between 0.5 and 300 mm across.")
-    return {"prompt": prompt, "label": " ".join(prompt.split())[:140], "extent_m": extent / 1000}
+    subject = {"prompt": prompt, "label": " ".join(prompt.split())[:140], "extent_m": extent / 1000}
+    if "seed" in form:
+        seed = form["seed"]
+        if type(seed) is not int or not 0 <= seed < 2**32:
+            raise ValueError("Enter a seed from 0 to 4294967295.")
+        subject["seed"] = seed
+    return subject
 
 
 def review_cameras(extent_m, span):

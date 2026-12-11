@@ -106,7 +106,7 @@
 .camera-mesh { display: flex; align-items: center; gap: .3rem; min-height: 29px; }
 
 #splat-form { display: grid; gap: .6rem; padding: .75rem; }
-#splat-form textarea, #splat-filter {
+#splat-form textarea, #splat-seed, #splat-filter {
   min-width: 0;
   width: 100%;
   padding: .35rem .5rem;

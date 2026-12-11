@@ -19,11 +19,17 @@ from bokehforge.review.splats import Splats
 
 @pytest.mark.parametrize("form", [
     {}, {"prompt": ""}, {"prompt": 1}, {"prompt": "leaf", "method": "flashworld"},
-    {"prompt": "leaf", "seed": 42}, {"prompt": "leaf", "count": 2},
+    {"prompt": "leaf", "count": 2},
 ])
 def test_splat_requests_accept_only_a_nonempty_prompt(form):
     with pytest.raises(ValueError, match="prompt"):
         prompt_request(form)
+
+
+@pytest.mark.parametrize("seed", [-1, 2**32, True, 0.5, "42", None])
+def test_splat_seed_must_be_an_unsigned_32_bit_integer(seed):
+    with pytest.raises(ValueError, match="seed"):
+        prompt_request({"prompt": "leaf", "seed": seed})
 
 
 def test_splat_prompt_declares_extent_or_uses_macro_default():
@@ -213,9 +219,11 @@ path.touch()
         stages = [item["stage"] for snapshot in snapshots for item in snapshot["jobs"] if item["id"] == job["id"]]
         assert stages.index("Downloading the pinned models") < stages.index("Inferring octree geometry and Gaussian appearance")
         complete.clear()
-        again = app.start({"prompt": "A 32 mm jewel beetle"})
+        again = app.start({"prompt": "A 32 mm jewel beetle", "seed": 0})
         assert complete.wait(timeout=20)
         assert app.jobs[again["id"]]["status"] == "completed"
+        assert app.jobs[again["id"]]["seed"] == 0
+        assert any(item["seed"] == 0 for item in app.assets()["assets"])
         assert len(app.assets()["assets"]) == 2
         assert all(item["stage"] != "Downloading the pinned models"
                    for snapshot in snapshots for item in snapshot["jobs"] if item["id"] == again["id"])

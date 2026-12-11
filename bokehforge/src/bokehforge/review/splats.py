@@ -139,7 +139,9 @@ class Splats:
             if self.closed:
                 raise ValueError("Stackroom is closing")
             job_id = token_hex(12)
-            job = {**subject, "id": job_id, "seed": randbits(32), "method": "Text-to-splat",
+            if "seed" not in subject:
+                subject["seed"] = randbits(32)
+            job = {**subject, "id": job_id, "method": "Text-to-splat",
                    "status": "queued", "completed": 0, "count": 1,
                    "created": datetime.now(timezone.utc).isoformat(), "stage": "Waiting for the generator"}
             (self.store / "jobs").mkdir(parents=True, exist_ok=True)

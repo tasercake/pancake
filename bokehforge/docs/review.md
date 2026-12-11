@@ -109,9 +109,9 @@ that is 32 mm long. Stackroom uses 25 mm when the prompt omits a size.
 Stackroom expands the prompt with a local description of the specimen’s shape and
 materials, generates a studio photograph, and infers an octree of Gaussians from it.
 It fits color against the generated photograph and saves a standalone PLY with
-degree-two spherical harmonics for view-dependent color. The host
-automatically assigns a seed and records it with the model revisions and
-generation settings. [Pinned CUDA model setup](../../research/experiments/splat-generation/README.md)
+degree-two spherical harmonics for view-dependent color. Leave **Seed** blank for a random seed, or enter the seed shown
+on a saved asset to repeat its generation with the same prompt and model settings.
+Stackroom records the seed and model revisions with the PLY. [Pinned CUDA model setup](../../research/experiments/splat-generation/README.md)
 
 The first click on **Generate** queues the prompt and sets up missing
 model files and the pinned CUDA environment on the host. Setup progress appears
