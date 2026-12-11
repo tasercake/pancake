@@ -33,7 +33,7 @@ WEIGHTS = {
     PIPE_REPO: PIPE_REVISION, ZIP_REPO: ZIP_REVISION, ZIP_WEIGHT_REPO: ZIP_WEIGHT_REVISION,
 }
 
-# The retained six-view trial with bounded DC and first-order SH refinement.
+# The retained six-view trial with bounded DC and degree-two SH refinement.
 GENERATION_SETTINGS = {
     "image_steps": 4, "image_guidance": 4.5, "view_steps": 28, "view_guidance": 4.,
     "refine_steps": 16, "appearance_steps": 18, "appearance_fit_dc": True,

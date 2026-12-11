@@ -1,5 +1,6 @@
-"""Refine only native SH1 colors against the six newly generated masked views."""
+"""Fit degree-two directional color against the six newly generated masked views."""
 
+from math import pi, sqrt
 from time import monotonic
 
 import torch
@@ -102,7 +103,9 @@ def fit_coefficients(native, target, masks, render, steps, *, fit_dc=False):
             return native, {**diagnostics, "steps": steps, "status": "kept native",
                             "objective_before": start}
         dc_bound = float(delta[:, :1].abs().max() * SH_DC)
-        sh_bound = float(torch.linalg.vector_norm(delta[:, 1:], dim=(1, 2)).max() * SH_LINEAR)
+        # The addition theorem bounds the norm of the eight non-DC basis values.
+        angular_basis_norm = sqrt((native.shape[1] - 1) / (4 * pi))
+        sh_bound = float(torch.linalg.vector_norm(delta[:, 1:], dim=(1, 2)).max() * angular_basis_norm)
         diagnostics.update(steps=steps, status="fitted", objective_before=start, objective_after=end,
                            max_dc_delta_rgb=dc_bound, max_angular_delta_rgb_bound=sh_bound)
     return updated, diagnostics
@@ -120,7 +123,8 @@ def refine_sh(gaussians, images, masks, camera_to_world, intrinsics, *, steps=DE
     start = monotonic()
     load_cached_extension()
     device = torch.device("cuda")
-    source = gaussians.sh_coeffs.detach()
+    # ZipSplat supplies degrees zero and one. Fit the five new quadratic terms from zero.
+    source = F.pad(gaussians.sh_coeffs.detach(), (0, 0, 0, 5))
 
     def frozen(value):
         return torch.as_tensor(value, device=device, dtype=torch.float32).detach().contiguous()
@@ -139,7 +143,7 @@ def refine_sh(gaussians, images, masks, camera_to_world, intrinsics, *, steps=DE
             means=means, quats=quats, scales=scales, opacities=opacities, colors=colors,
             viewmats=view_matrices[ids], Ks=k[ids], width=width, height=height,
             near_plane=max(.001 * camera_range, 1e-7), far_plane=max(8. * camera_range, .01),
-            sh_degree=1, packed=True,
+            sh_degree=2, packed=True,
         )
         return rgb, alpha
 

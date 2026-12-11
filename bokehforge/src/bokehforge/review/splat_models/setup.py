@@ -27,26 +27,16 @@ def stage(message):
 
 def prepare(runtime):
     from huggingface_hub import hf_hub_download, snapshot_download
-    from tqdm import tqdm
-
-    class DownloadProgress(tqdm):
-        last = 0.
-
-        def update(self, n=1):
-            super().update(n)
-            if getattr(self, "total", None) and (monotonic() - DownloadProgress.last >= 1 or self.n == self.total):
-                DownloadProgress.last = monotonic()
-                stage(f"{self.desc or 'Downloading model files'} ({self.n / self.total:.0%})")
 
     photo, views = runtime.photo, runtime.views
     stage("Downloading SANA Sprint")
-    snapshot_download(SANA_REPO, revision=SANA_REVISION, local_dir=photo / "sana", token=False, tqdm_class=DownloadProgress,
+    snapshot_download(SANA_REPO, revision=SANA_REVISION, local_dir=photo / "sana", token=False,
                       allow_patterns=["model_index.json", "*.json", "*.model", "*.safetensors", "LICENSE*"])
     stage("Downloading BiRefNet")
-    snapshot_download(MATTE_REPO, revision=MATTE_REVISION, local_dir=photo / "matte", token=False, tqdm_class=DownloadProgress,
+    snapshot_download(MATTE_REPO, revision=MATTE_REVISION, local_dir=photo / "matte", token=False,
                       allow_patterns=["model.safetensors", "config.json", "birefnet.py", "BiRefNet_config.py"])
     stage("Downloading Zero123++")
-    snapshot_download(ZERO_REPO, revision=ZERO_REVISION, local_dir=views / "weights", token=False, tqdm_class=DownloadProgress,
+    snapshot_download(ZERO_REPO, revision=ZERO_REVISION, local_dir=views / "weights", token=False,
                       allow_patterns=["*.json", "*.safetensors", "tokenizer/merges.txt"])
     hf_hub_download(PIPE_REPO, "pipeline.py", revision=PIPE_REVISION, local_dir=views, token=False)
     stage("Downloading ZipSplat weights")
@@ -173,6 +163,10 @@ def bootstrap(runtime):
         runtime.pending_models.parent.mkdir(parents=True, exist_ok=True)
         runtime.pending_models.touch()
         env.pop("HF_HUB_OFFLINE", None)
+        # Hub uses tqdm for both HTTP and Xet byte callbacks. Enable these even on
+        # the job pipe and terminate the stage before any terminal cursor escapes.
+        env.update(TQDM_POSITION="-1", TQDM_MININTERVAL="1",
+                   TQDM_BAR_FORMAT="STACKROOM_STAGE Downloading {desc} ({percentage:.0f}%)\n")
         subprocess.run([*command, "--models"], env=env, check=True)
         runtime.pending_models.unlink()
     if not runtime.environment().get("BOKEHFORGE_GSPLAT_EXTENSION"):

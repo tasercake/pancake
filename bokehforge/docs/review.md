@@ -107,7 +107,7 @@ prompt to set its physical size. For example, describe a green jewel beetle
 that is 32 mm long. Stackroom uses 25 mm when the prompt omits a size.
 
 Stackroom generates a studio image, synthesizes six posed views, and
-reconstructs a standalone Gaussian PLY with view-dependent color. The host
+fits a standalone Gaussian PLY with degree-two spherical harmonics for view-dependent color. The host
 automatically assigns a seed and records it with the model revisions and
 generation settings. [Pinned CUDA model setup](../../research/experiments/splat-generation/README.md)
 

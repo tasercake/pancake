@@ -12,6 +12,7 @@ from bokehforge.review.events import Events
 from bokehforge.review.server import ReviewServer
 from bokehforge.review.splat_library import GAUSSIAN_PROPERTIES, load_asset, ply_count
 from bokehforge.review.splat_models.calibration import fields, raw_rows
+from bokehforge.review.splat_models.harmonics import basis, directional_rotation, sampling_directions
 from bokehforge.review.splat_models.prompt import prompt_request
 from bokehforge.review.splats import Splats
 
@@ -31,7 +32,7 @@ def test_splat_prompt_declares_extent_or_uses_macro_default():
     assert subject == {"prompt": "A 3.2 cm    jewel beetle", "label": "A 3.2 cm jewel beetle", "extent_m": .032}
 
 
-@pytest.mark.parametrize(("rest", "degree"), [(0, 0), (45, 3), (72, 4)])
+@pytest.mark.parametrize(("rest", "degree"), [(0, 0), (9, 1), (24, 2), (45, 3), (72, 4)])
 def test_library_preserves_directional_color_degree(tmp_path, rest, degree):
     fields = sorted(GAUSSIAN_PROPERTIES) + [f"f_rest_{i}" for i in range(rest)]
     header = "ply\nformat binary_little_endian 1.0\nelement vertex 1\n"
@@ -39,6 +40,17 @@ def test_library_preserves_directional_color_degree(tmp_path, rest, degree):
     path = tmp_path / "source.ply"
     path.write_bytes((header + properties + "end_header\n").encode() + bytes(4 * len(fields)))
     assert load_asset(path, {}).data["sh_degree"] == degree
+
+
+def test_second_order_radiance_rotates_with_the_object():
+    from scipy.spatial.transform import Rotation
+
+    rotation = Rotation.from_euler("xyz", [22, 73, -41], degrees=True).as_matrix()
+    coefficients = np.random.default_rng(91).normal(size=(8, 3))
+    directions = sampling_directions(37)
+    transformed = directional_rotation(rotation, 2) @ coefficients
+    np.testing.assert_allclose(basis(directions)[:, 1:9] @ transformed,
+                               basis(directions @ rotation)[:, 1:9] @ coefficients, atol=1e-12)
 
 
 def test_library_excludes_mesh_plys(tmp_path):
@@ -99,14 +111,14 @@ def test_prompt_job_provisions_once_then_publishes_calibrated_directional_assets
         "created": "2020-01-01T00:00:00+00:00", "label": "Past batch",
     }))
 
-    names = sorted(GAUSSIAN_PROPERTIES) + [f"f_rest_{i}" for i in range(9)]
+    names = sorted(GAUSSIAN_PROPERTIES) + [f"f_rest_{i}" for i in range(24)]
     points = np.stack(np.meshgrid(*[np.linspace(-.5, .5, 10)] * 3), axis=-1).reshape(-1, 3)
     indices = {name: i for i, name in enumerate(names)}
     data = np.zeros((len(points), len(names)), dtype="<f4")
     data[:, [indices[axis] for axis in "xyz"]] = points
     data[:, indices["rot_0"]] = 1
     data[:, [indices[f"scale_{i}"] for i in range(3)]] = -4
-    data[:, indices["f_rest_0"]] = .1
+    data[:, indices["f_rest_3"]] = .1
     properties = "".join(f"property float {key}\n" for key in names)
     raw = tmp_path / "input.ply"
     raw.write_bytes(
@@ -170,7 +182,7 @@ path.touch()
         assert not list((store / "generated" / job["id"]).glob(".building-*"))
         asset, = app.assets()["assets"]
         assert asset["method"] == "Text-to-splat"
-        assert asset["sh_degree"] == 1
+        assert asset["sh_degree"] == 2
         cloud = app.file(asset["id"], "ply")
         assert cloud.name == "source.ply"
         assert ply_count(cloud) == asset["gaussians"]

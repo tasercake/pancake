@@ -1,4 +1,4 @@
-"""Generate one native SH1 splat from a prompt in the pinned CUDA runtime."""
+"""Generate one fitted SH2 splat from a prompt in the pinned CUDA runtime."""
 
 import gc
 import importlib.util
@@ -17,6 +17,7 @@ from scipy import ndimage
 from scipy.spatial.transform import Rotation
 import torch
 
+from harmonics import directional_rotation
 from photo_conditioning import (
     UnusableForeground, central_subject_alpha, center_subject, frame_photo,
     image_from_text, photographic_prompt, subject_phrase,
@@ -37,7 +38,6 @@ FOV = 30.
 MASK_MARGIN = 4
 MINIMUM_VOTES = 3
 CV_TO_GL = np.diag([1., -1., -1., 1.])
-SH_AXES = np.array([[0., -1., 0.], [0., 0., 1.], [-1., 0., 0.]])
 
 
 def stage(label):
@@ -290,7 +290,9 @@ def save_source(raw, masks, nominal, poses, intrinsics, output, *, views, settin
     fitted, appearance = refine_sh(raw[torch.from_numpy(ids)], views, masks, poses, intrinsics,
                                    steps=settings["appearance_steps"], fit_dc=settings["appearance_fit_dc"])
     sh = fitted.numpy().copy()
-    sh[:, 1:] = (SH_AXES @ orient @ SH_AXES.T) @ sh[:, 1:]
+    sh[:, 1:] = directional_rotation(orient, degree=2) @ sh[:, 1:]
+    if not np.any(sh[:, 4:]):
+        raise ValueError("No resolved second-order color")
     rotations = (Rotation.from_matrix(orient) * Rotation.from_quat(quats[ids], scalar_first=True))
 
     def tensor(value):
@@ -302,7 +304,7 @@ def save_source(raw, masks, nominal, poses, intrinsics, output, *, views, settin
     )
     result.save_ply(output / "native.ply")
     return {
-        "raw_gaussians": raw.num_gaussians, "gaussians": result.num_gaussians, "sh_degree": 1,
+        "raw_gaussians": raw.num_gaussians, "gaussians": result.num_gaussians, "sh_degree": 2,
         "appearance_fit": appearance, "silhouette_votes": np.bincount(votes, minlength=7).tolist(),
         "minimum_silhouette_votes": MINIMUM_VOTES,
         "source_extent": float(np.ptp(result.means.numpy(), axis=0).max()),

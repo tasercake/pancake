@@ -6,7 +6,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from ..splat_library import PLY_SCALARS, ply_header
-from .harmonics import DC, basis, sampling_directions
+from .harmonics import DC, directional_rotation
 from .runtime import MAX_GAUSSIANS
 
 
@@ -114,12 +114,11 @@ def calibrate(raw, output, extent_m, seed, config, metadata):
     center[2] = lower[2]
     points = (points - center) * scale
     orientation = (Rotation.from_matrix(rotation) * Rotation.from_quat(quat[ids], scalar_first=True)).as_quat(scalar_first=True)
-    quadrature = sampling_directions(64)
     channels = (degree + 1)**2 - 1
-    canonical = basis(quadrature)[:, 1:channels + 1]
-    original = basis(quadrature @ rotation)[:, 1:channels + 1]
-    sh_transform = np.linalg.lstsq(canonical, original, rcond=None)[0].astype(np.float32)
+    sh_transform = directional_rotation(rotation, degree).astype(np.float32)
     sh = sh_transform @ terms[ids]
+    if degree < 2 or not np.any(sh[:, 3:8]):
+        raise ValueError("The generated foreground needs fitted degree-two color")
     # SH rotation is a change of coordinates, so the native angular energy is preserved.
     cap = np.log(extent_m * config["maximum_relative_sigma"])
     log_scales = np.minimum(logs[ids] + np.log(scale), cap)

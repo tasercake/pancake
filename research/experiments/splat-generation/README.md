@@ -27,7 +27,7 @@ uv run --project bokehforge --frozen bokehforge review --splat-model-archive "$a
 
 Stackroom generates splats offline with SANA Sprint, BiRefNet, Zero123++ v1.2,
 and the 504-pixel ZipSplat model. It reconstructs directional Gaussians from six
-posed views and fits their color with geometry held fixed. The export is a
+posed views and fits degree-two spherical harmonic color with geometry held fixed. The export is a
 standalone Z-up PLY in metres. Its generation receipt records the seed, model
 revisions, effective settings, and PLY digest.
 

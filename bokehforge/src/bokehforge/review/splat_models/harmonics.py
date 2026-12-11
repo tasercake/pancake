@@ -26,3 +26,12 @@ def basis(directions):
                             2.890611442640554*x*y*z, -.4570457994644658*y*(4*zz-xx-yy),
                             .3731763325901154*z*(2*zz-3*xx-3*yy), -.4570457994644658*x*(4*zz-xx-yy),
                             1.445305721320277*z*(xx-yy), -.5900435899266435*x*(xx-3*yy)))
+
+
+def directional_rotation(rotation, degree):
+    """Map SH coefficients to the frame in which directions are rotated by rotation."""
+    directions = sampling_directions(64)
+    terms = slice(1, (degree + 1)**2)
+    canonical = basis(directions)[:, terms]
+    original = basis(directions @ rotation)[:, terms]
+    return np.linalg.lstsq(canonical, original, rcond=None)[0]
