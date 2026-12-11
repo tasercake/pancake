@@ -148,7 +148,15 @@ async fn execute(
             preview_depth: true,
             inspect_source: true,
         };
-        let product = stream::process(
+        // Some WebKit versions only dispatch uncaptured errors as events. Read
+        // the error scopes before accepting the pixels or committing a result.
+        let device = &runtime
+            .wgpu_setup()
+            .ok_or("The browser stack requires a WebGPU device.")?
+            .device;
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+        let processed = stream::process(
             (settings, replay),
             &mut frames,
             first,
@@ -157,7 +165,16 @@ async fn execute(
             control,
             updates,
         )
-        .await?;
+        .await;
+        let internal = internal.pop();
+        let validation = validation.pop();
+        let (internal, validation) = (internal.await, validation.await);
+        let product = processed?;
+        if let Some(error) = validation.or(internal) {
+            return Err(JobError::Runtime(format!(
+                "WebGPU rejected the stack. {error}"
+            )));
+        }
         runtime
             .synchronize_async()
             .await
