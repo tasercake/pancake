@@ -402,6 +402,35 @@ def verify_source_controls(desktop):
     desktop.wait(lambda: not desktop.control(source_id), "close Source files")
 
 
+def verify_stack_frame_choice(desktop):
+    """Check the shared frame choice through native keyboard and accessibility actions."""
+    role = Atspi.Role
+    sidebar = desktop.entry("layout.sidebar", role.TOGGLE_BUTTON, "Source files")
+    if not sidebar.grab_focus():
+        raise RuntimeError("Source files should accept focus")
+    desktop.wait(lambda: desktop.focused("layout.sidebar"), "focus on Source files")
+    desktop.key("Return")
+    select_all = desktop.entry("frames.select_all", role.TOGGLE_BUTTON, "Select all")
+    if not select_all.grab_focus():
+        raise RuntimeError("Select all should accept focus")
+    desktop.wait(lambda: desktop.focused("frames.select_all"), "focus on Select all")
+    desktop.key("space")
+
+    start = desktop.entry("stack.start", role.PUSH_BUTTON, "Start stack")
+    if not start.grab_focus():
+        raise RuntimeError("Start stack should accept focus")
+    desktop.wait(lambda: desktop.focused("stack.start"), "focus on Start stack")
+    desktop.key("Return")
+    desktop.entry("confirmation.dialog", role.PANEL, "Which frames should Pancake stack?")
+    desktop.entry("stack.confirm_all", role.PUSH_BUTTON, "Stack all frames")
+    desktop.entry("stack.confirm_selected", role.PUSH_BUTTON, "Stack 3 selected frames")
+    desktop.key("Escape")
+    desktop.wait(lambda: not desktop.control("confirmation.dialog") and desktop.focused("stack.start"),
+                 "cancel the frame choice and return focus to Start stack")
+    if desktop.control("stack.choose-frames") or desktop.control("stack.selected"):
+        raise RuntimeError("The previous frame-selection buttons are still present")
+
+
 def verify(pid):
     role = Atspi.Role
     desktop = Desktop(pid)
@@ -486,6 +515,7 @@ def verify(pid):
     verify_result_actions(desktop)
     verify_retouch_keyboard(desktop)
     verify_source_controls(desktop)
+    verify_stack_frame_choice(desktop)
     print("AT-SPI roles, names, keyboard navigation, stack completion, and focus restoration passed.")
 
 

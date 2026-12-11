@@ -277,8 +277,10 @@ require `--replace-diagnostics` to replace them. Use
 
 ## Stack selected originals
 
-`project run --selected` renders the chosen originals in their saved bracket
-order. When an existing result covers the selection, the new render uses its
+`project run` renders all included originals by default. Pass `--selected`
+with the originals you want to render for this run. Pancake processes those
+originals in their saved bracket order. When an existing result covers the
+selection, the new render uses its
 verified source maps and reference canvas. `--project-output` records the new
 render and keeps the original bracket available.
 

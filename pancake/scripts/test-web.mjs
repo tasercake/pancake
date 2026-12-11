@@ -4423,17 +4423,93 @@ test("Retouch keeps editing and saving in reach at phone width", { timeout: 40_0
 
 
 
-test("Stack selected frames uses highlighted originals and keeps the complete bracket", { timeout: 40_000 }, async (t) => {
+test("Start stack waits for a choice even when every frame is highlighted", { timeout: 40_000 }, async (t) => {
     const { evaluate, failures } = await openFixture(t);
-    await evaluate(longFilmstrip);
-    await evaluate('loadLongFilmstrip()');
-    await evaluate('activate("frame.0").then(() => activate("stack.choose-frames")).then(() => activate("frame.1"))');
-    await evaluate('activate("stack.selected")');
-    assert.equal(await evaluate('last("stack").files.length'), 2);
-    await evaluate('complete(last("stack").id)');
-    assert.equal(await evaluate('control("frames.count").textContent'), "40 frames");
-    await evaluate('stack()');
-    assert.equal(await evaluate('last("stack").files.length'), 40);
+    await evaluate(`(async () => {
+        await loadFixtureFrames();
+        await activate("layout.sidebar");
+        await activate("frames.select_all");
+        await until(() => control("frames.select_all")?.getAttribute("aria-pressed") === "true");
+        await activate("stack.start");
+    })()`);
+    assert.equal(await evaluate('Boolean(last("stack"))'), false, "highlighted frames require a choice before starting");
+    await evaluate('until(() => control("stack.confirm_selected"))');
+    await evaluate(`(async () => {
+        await activate("dialog.cancel");
+        await activate("frames.include.0");
+        await until(() => control("frames.count")?.textContent === "1 of 2 included");
+        await activate("stack.start");
+        await until(() => control("stack.confirm_all")?.disabled);
+        await activate("stack.confirm_selected");
+    })()`);
+    assert.deepEqual(await evaluate('last("stack").files.map(file => file.name)'), ["focus-far.png", "focus-near.png"]);
+    assert.deepEqual(failures, []);
+});
+
+test("Start stack offers the complete bracket or the highlighted frames", { timeout: 40_000 }, async (t) => {
+    const { evaluate, page, failures } = await openFixture(t);
+    const names = ["frame-01.png", "frame-02.png", "frame-03.png"];
+    await evaluate(`(async () => {
+        const source = await pixels();
+        await until(() => !id("workspace").inert);
+        dropFiles(${JSON.stringify(names)}.map(name => new File([source], name)));
+        await until(() => control("frames.count")?.textContent === "3 frames");
+    })()`);
+
+    const workerFiles = () => evaluate('last("stack").files.map(file => file.name)');
+    const completeStack = () => evaluate('complete(last("stack").id)');
+    const requestCount = () => evaluate('requests.filter(request => request.type === "stack").length');
+    await evaluate('activate("frame.0").then(stack)');
+    assert.deepEqual(await workerFiles(), names, "one highlighted frame still stacks the full bracket");
+    await completeStack();
+
+    await evaluate('activate("frame.0").then(() => id("canvas").focus())');
+    const third = await evaluate(`(() => {
+        const { x, y, width, height } = control("frame.2").getBoundingClientRect();
+        return { x: x + width / 2, y: y + height / 2 };
+    })()`);
+    const controlKey = { key: "Control", code: "ControlLeft", windowsVirtualKeyCode: 17 };
+    await page("Input.dispatchKeyEvent", { ...controlKey, type: "rawKeyDown", modifiers: 2 });
+    await page("Input.dispatchMouseEvent", { ...third, type: "mouseMoved", modifiers: 2 });
+    for (const type of ["mousePressed", "mouseReleased"]) {
+        await page("Input.dispatchMouseEvent", { ...third, type, button: "left", clickCount: 1, modifiers: 2 });
+    }
+    await page("Input.dispatchKeyEvent", { ...controlKey, type: "keyUp" });
+    await evaluate('until(() => ["frame.0", "frame.2"].every(id => control(id)?.getAttribute("aria-pressed") === "true"), 5000)');
+    await evaluate('activate("stack.start")');
+    assert.equal(await requestCount(), 1, "the second stack waits for the frame choice");
+    await evaluate('until(() => control("stack.confirm_selected"))');
+    assert.equal(await evaluate('control("stack.confirm_selected").getAttribute("aria-label")'), "Stack 2 selected frames");
+    assert.equal(await evaluate('control("stack.confirm_all").getAttribute("aria-label")'), "Stack all frames");
+    const { nodes } = await page("Accessibility.getFullAXTree");
+    assert.ok(nodes.some(node => node.role?.value === "dialog" && node.name?.value === "Which frames should Pancake stack?"
+        && node.properties?.some(property => property.name === "modal" && property.value.value)));
+
+    await page("Emulation.setDeviceMetricsOverride", { width: 350, height: 760, deviceScaleFactor: 1, mobile: true });
+    await evaluate(`until(() => {
+        const bounds = control("confirmation.dialog")?.getBoundingClientRect();
+        return id("canvas").getBoundingClientRect().width === 350 && bounds?.left > 0 && bounds.right < 350;
+    }, 5000)`);
+    for (const name of ["dialog.cancel", "stack.confirm_all", "stack.confirm_selected"]) {
+        const bounds = await evaluate(`control(${JSON.stringify(name)}).getBoundingClientRect().toJSON()`);
+        assert.ok(bounds.left >= 0 && bounds.right <= 350,
+            `${name} fits on the narrow workspace: ${JSON.stringify(bounds)}`);
+    }
+    await pressKey(page, "Escape", "Escape", 27);
+    await evaluate('until(() => !control("confirmation.dialog") && document.activeElement?.dataset.slintId === "stack.start")');
+    assert.equal(await requestCount(), 1, "cancelling keeps the current result");
+    assert.equal(await evaluate('Boolean(control("stack.choose-frames") || control("stack.selected"))'), false);
+
+    await evaluate('activate("stack.start").then(() => activate("stack.confirm_selected"))');
+    assert.deepEqual(await workerFiles(), [names[0], names[2]]);
+    await completeStack();
+    assert.equal(await evaluate('control("frames.count").textContent'), "3 frames");
+
+    const primary = await evaluate('navigator.platform.startsWith("Mac") ? 4 : 2');
+    await pressKey(page, "Enter", "Enter", 13, primary);
+    await evaluate('activate("stack.confirm_all")');
+    assert.deepEqual(await workerFiles(), names);
+    assert.equal(await requestCount(), 3);
     assert.deepEqual(failures, []);
 });
 

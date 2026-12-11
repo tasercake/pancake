@@ -1816,7 +1816,6 @@ component SourceStrip inherits Rectangle {
     in property <[string]> frame-identities;
     in property <[SourcePhoto]> thumbnails;
     in property <int> selected-index;
-    in property <bool> selecting-many;
     in property <[bool]> selected-frames;
     in property <[bool]> included-sources;
     in property <int> included-count;
@@ -1941,7 +1940,7 @@ component SourceStrip inherits Rectangle {
                     return accept;
                 }
                 if (event.text == Key.Space || event.text == Key.Return) && root.selected-index >= 0 {
-                    root.select-frame(root.selected-index, event.modifiers.shift, event.modifiers.control || root.selecting-many);
+                    root.select-frame(root.selected-index, event.modifiers.shift, event.modifiers.control);
                     return accept;
                 }
                 return reject;
@@ -1971,7 +1970,7 @@ component SourceStrip inherits Rectangle {
                         included: index >= root.included-sources.length || root.included-sources[index];
                         working: root.working-index == index;
                         accessible-id: "frame.\{index < root.frame-identities.length ? root.frame-identities[index] : "\{index}"}";
-                        activate(shift, toggle) => { strip-keys.focus(); root.select-frame(index, shift, toggle || root.selecting-many); }
+                        activate(shift, toggle) => { strip-keys.focus(); root.select-frame(index, shift, toggle); }
                         context => { root.frame-menu(index); }
                         preview(inside) => { root.preview-frame(index, inside); }
                     }
@@ -3163,6 +3162,7 @@ export component Workspace inherits Window {
     in property <bool> selection-can-move-later;
     in-out property <string> source-import-status;
     private property <string> source-admission-hint: root.compute-ready && !root.running && root.included-count < 2
+        && root.selection-count < 2
         ? (root.frames.length >= 2 ? "Include at least two source frames." : "Open two or more photos to start a stack.") : "";
     out property <int> frame-count: root.frames.length;
     in property <[string]> review-labels;
@@ -3258,7 +3258,10 @@ export component Workspace inherits Window {
     private property <bool> confirming-delete-result: root.prompt == "delete-result";
     private property <bool> confirming-restore-result: root.prompt == "restore-settings";
     private property <bool> confirming-result-action: root.confirming-delete-result || root.confirming-restore-result;
-    private property <string> transition-title: root.confirming-delete-result ? "Delete \{root.pending-result-label}?"
+    private property <bool> choosing-stack-scope: root.prompt == "stack-scope";
+    private property <bool> confirming-close: !root.confirming-result-action && !root.choosing-stack-scope;
+    private property <string> transition-title: root.choosing-stack-scope ? "Which frames should Pancake stack?"
+        : root.confirming-delete-result ? "Delete \{root.pending-result-label}?"
         : root.confirming-restore-result ? "Restore settings from \{root.pending-result-label}?"
         : !root.delivery-enabled ? SharedUi.text-save-workspace
         : root.prompt == "close-project" ? "Close this project tab?"
@@ -3654,7 +3657,6 @@ export component Workspace inherits Window {
     property <[string]> methods: SharedUi.method-labels;
     property <[string]> method-ids: SharedUi.method-ids;
     in-out property <string> page: "workspace";
-    private property <bool> choosing-stack-frames;
     private property <bool> show-source-strip: root.page == "workspace" && !root.retouch-active;
     in property <[ShortcutHelp]> workspace-shortcut-help;
     in property <[ShortcutHelp]> viewer-shortcut-help;
@@ -3682,8 +3684,11 @@ export component Workspace inherits Window {
         ? WorkspacePolicy.slab-overlap-error(root.slab-size, root.slab-overlap) : "";
     out property <bool> stack-settings-valid: root.kernel-error == "" && root.pyramid-error == ""
         && root.slab-size-error == "" && root.slab-overlap-error == "";
-    private property <bool> can-start-stack: !root.proof-open && !root.batch-busy && root.actions.start
-        && root.included-count >= 2 && root.compute-ready && root.stack-settings-valid;
+    private property <bool> can-submit-stack: !root.proof-open && !root.batch-busy && root.actions.start
+        && root.compute-ready && root.stack-settings-valid;
+    private property <bool> can-stack-all: root.can-submit-stack && root.included-count >= 2;
+    private property <bool> can-stack-selected: root.can-submit-stack && root.selection-count >= 2;
+    private property <bool> can-start-stack: root.can-stack-all || root.can-stack-selected;
     private property <bool> can-preview-framing: !root.proof-open && !root.batch-busy && root.actions.start
         && root.included-count >= 2 && root.compute-ready;
     private property <bool> stack-export-next: root.delivery-enabled && root.selected-result >= 0
@@ -3785,7 +3790,18 @@ export component Workspace inherits Window {
     }
 
     public function start-stack() {
-        if root.prompt == "" && root.can-start-stack { root.stack(); }
+        if root.prompt == "" && root.can-start-stack {
+            if root.can-stack-selected { root.prompt = "stack-scope"; }
+            else { root.stack(); }
+        }
+    }
+
+    function confirm-stack-scope(selected: bool) {
+        if root.choosing-stack-scope && (selected ? root.can-stack-selected : root.can-stack-all) {
+            root.prompt = "";
+            if selected { root.stack-selected(); }
+            else { root.stack(); }
+        }
     }
 
     public function undo-stack-settings() {
@@ -3952,7 +3968,11 @@ export component Workspace inherits Window {
     }
 
     function cancel-confirmation() {
-        if root.confirming-result-action {
+        if root.choosing-stack-scope {
+            root.prompt = "";
+            root.focus-return-id = "stack.start";
+            root.focus-return-serial += 1;
+        } else if root.confirming-result-action {
             let action = root.confirming-restore-result ? ".restore" : ".delete";
             root.prompt = "";
             root.focus-return-id = root.result-row-id(root.pending-result-index) + action;
@@ -3983,8 +4003,7 @@ export component Workspace inherits Window {
                     root.proof-b = 1;
                 }
                 if root.project-results.length == 0 {
-                    root.focus-return-id = root.included-count >= 2 && root.compute-ready && !root.batch-busy
-                        ? "stack.start" : "file.menu";
+                    root.focus-return-id = root.can-start-stack ? "stack.start" : "file.menu";
                 } else {
                     let next = min(index, root.project-results.length - 1);
                     root.focus-return-id = root.result-row-id(next)
@@ -5706,7 +5725,7 @@ export component Workspace inherits Window {
                                 let retry = root.included-count > 2;
                                 root.error-message = "";
                                 root.edit-source-order("toggle", index);
-                                if retry && root.can-start-stack { root.start-stack(); }
+                                if retry && root.can-stack-all { root.stack(); }
                             }
                         }
                         if root.retry-cpu-available && !root.running: ViewCommand {
@@ -5758,28 +5777,6 @@ export component Workspace inherits Window {
                 clicked => { root.source-import-status = ""; }
             }
         }
-        if root.show-source-strip && !root.running && root.frames.length >= 2: HorizontalLayout {
-            height: 30px;
-            padding-left: 8px;
-            alignment: start;
-            ViewCommand {
-                text: "Select frames";
-                accessible-id: "stack.choose-frames";
-                accessible-description: "Toggle each original in the filmstrip.";
-                checkable: true;
-                checked: root.choosing-stack-frames;
-                enabled: root.workspace-shortcuts-active && root.frames.length >= 2;
-                clicked => { root.choosing-stack-frames = !root.choosing-stack-frames; }
-            }
-            ViewCommand {
-                text: "Stack selected frames";
-                accessible-id: "stack.selected";
-                accessible-description: "Select two or more originals in the filmstrip with Shift or Control.";
-                enabled: root.selection-count >= 2 && root.stack-settings-valid && root.compute-ready
-                    && root.workspace-shortcuts-active && !root.batch-busy && !root.host-busy && !root.proof-open;
-                clicked => { root.choosing-stack-frames = false; root.stack-selected(); }
-            }
-        }
         // Keep the scroll position when Retouch or another page hides the rail.
         source-strip := SourceStrip {
             visible: root.show-source-strip;
@@ -5788,7 +5785,6 @@ export component Workspace inherits Window {
             thumbnails: root.thumbnails;
             selected-index: root.showing-alignment ? root.review-source-index : root.selected-source;
             selected-frames: root.selected-frames;
-            selecting-many: root.choosing-stack-frames;
             included-sources: root.included-sources;
             included-count: root.included-count;
             comparing: root.showing-alignment;
@@ -6224,7 +6220,14 @@ export component Workspace inherits Window {
                         color: Desk.secondary;
                         wrap: word-wrap;
                     }
-                    if !root.confirming-result-action && root.delivery-enabled && root.prompt-unsaved-count > 0: DeskText {
+                    if root.choosing-stack-scope && root.included-count < root.frames.length: DeskText {
+                        text: root.included-count >= 2
+                            ? "The full stack uses \{root.included-count} included frames."
+                            : "The full stack needs at least two included frames.";
+                        color: Desk.secondary;
+                        wrap: word-wrap;
+                    }
+                    if root.confirming-close && root.delivery-enabled && root.prompt-unsaved-count > 0: DeskText {
                         text: root.prompt-unsaved-count == 1
                             ? "One result has no saved image. Save the project to keep its recipe and links."
                             : "\{root.prompt-unsaved-count} results have no saved image. Save the project to keep their recipes and links.";
@@ -6232,7 +6235,7 @@ export component Workspace inherits Window {
                         wrap: word-wrap;
                         accessible-id: "export.before-transition.count";
                     }
-                    if !root.confirming-result-action && root.prompt-dirty-retouch: DeskText {
+                    if root.confirming-close && root.prompt-dirty-retouch: DeskText {
                         text: "This project has unsaved Retouch edits.";
                         color: Desk.secondary;
                         wrap: word-wrap;
@@ -6242,11 +6245,27 @@ export component Workspace inherits Window {
                         alignment: end;
                         spacing: 8px;
                         keep-working := ViewCommand {
-                            text: root.confirming-result-action ? "Cancel" : SharedUi.text-keep-working;
+                            text: root.confirming-close ? SharedUi.text-keep-working : "Cancel";
                             accessible-id: "dialog.cancel";
                             clicked => { root.cancel-confirmation(); }
                         }
-                        if !root.confirming-result-action && (root.prompt-has-unsaved || root.prompt-dirty-retouch)
+                        if root.choosing-stack-scope: ViewCommand {
+                            text: root.width < 430px ? "\{root.selection-count} selected" : "Stack \{root.selection-count} selected frames";
+                            accessible-id: "stack.confirm_selected";
+                            accessible-label: "Stack \{root.selection-count} selected frames";
+                            primary: !root.can-stack-all;
+                            enabled: root.can-stack-selected;
+                            clicked => { root.confirm-stack-scope(true); }
+                        }
+                        if root.choosing-stack-scope: ViewCommand {
+                            text: root.width < 430px ? "All frames" : "Stack all frames";
+                            accessible-id: "stack.confirm_all";
+                            accessible-label: "Stack all frames";
+                            primary: true;
+                            enabled: root.can-stack-all;
+                            clicked => { root.confirm-stack-scope(false); }
+                        }
+                        if root.confirming-close && (root.prompt-has-unsaved || root.prompt-dirty-retouch)
                             && (!root.running || root.delivery-enabled || root.prompt-dirty-retouch): ViewCommand {
                             text: root.prompt-dirty-retouch ? (root.prompt-unsaved-count > 0 ? "Save and export…" : "Save project…")
                                 : root.delivery-enabled && root.width >= 490px ? "Export and continue" : SharedUi.text-export-before;
@@ -6257,7 +6276,7 @@ export component Workspace inherits Window {
                                 : root.delivery-enabled ? "Export and continue" : self.text;
                             clicked => { root.export-before-transition(); }
                         }
-                        ViewCommand {
+                        if !root.choosing-stack-scope: ViewCommand {
                             text: root.confirming-delete-result ? "Delete"
                                 : root.confirming-restore-result ? "Restore settings"
                                 : SharedUi.text-discard;
@@ -6269,7 +6288,7 @@ export component Workspace inherits Window {
                             clicked => { root.confirm-workspace-action(); }
                         }
                     }
-                    if !root.confirming-result-action && root.prompt-unsaved-count > 0: ViewCommand {
+                    if root.confirming-close && root.prompt-unsaved-count > 0: ViewCommand {
                         text: root.prompt-dirty-retouch ? "Save project only…" : "Save project and close…";
                         accessible-id: "retouch.save-only";
                         accessible-description: "Save editable work and continue without exporting the automatic stacks.";

@@ -94,7 +94,7 @@
     "crates/pancake-workspace/src/selection.rs": "93e51e9d5e2e5f19a4ea5a77d3ece308bf9ef0f6dc80279befe0f27f2a0af3b7",
     "crates/pancake-workspace/src/shortcuts.rs": "93512746d9f3769e2f9f42e3a7a0dce02998ce9641b2170aff7e256929c02123",
     "crates/pancake-workspace/src/view_policy.rs": "0d68dd68e9e6fe623af62039cc68cb5aaf3b185ad0537bb7e987445d271de6aa",
-    "crates/pancake-workspace/src/workspace.slint": "cbea1a73ee29ea2b70c1ae84cdcc91f772bdc4e0e670df2e90cbf47e7d665f8e",
+    "crates/pancake-workspace/src/workspace.slint": "cb5d1c61547776d59269d5a0f47468532fda8fb1354662f30c03a1d632e65569",
     "src/color.rs": "68b88f523a8208c4631ec30882458e3137daa94161cbb2622fc78b250548d626",
     "src/config.rs": "bab3a91a67f36ad40d7edf7d2660e2781efec7d72fb2a0f031f7be257ccb0df6",
     "src/config/options.rs": "885f5bc85182e014f5816821139ae4dc965c3d306e3b67981fe95c35d750fa6a",

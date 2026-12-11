@@ -181,9 +181,13 @@ and Shift-click the other. Use **Files** to see the full list and remove the
 selected frames.
 
 The filmstrip names excluded frames and shows how many of the loaded frames
-will be stacked. In **Source files**, clear a frame’s checkbox to exclude it.
-Use **Include** or **Exclude** to change the next stack for all selected frames
-at once. Two included frames are required to start.
+are included. In **Source files**, clear a frame’s checkbox to exclude it.
+Use **Include** or **Exclude** to change several frames at once.
+
+**Start stack** uses all included frames by default. When two or more frames
+are highlighted, choose **Stack all frames** or the option showing the number
+of selected frames. The selection applies to this render and leaves the
+project’s inclusions and order intact.
 
 Move selected frames earlier or later as a group, or move them to either end
 of the focus sweep. Their relative order and selection carry over. Use
@@ -257,11 +261,9 @@ focus to peek at Before. Use **Back to Stack** to return to stacking.
 
 The filmstrip has separate **Originals** and **Stack results** rails. Click a
 thumbnail to pin it for repairs. **Suggest source** uses the cursor position
-to recommend an original. **Use suggested source** pins that photo. For a
-partial stack, turn on **Select frames** in Stack and pick the originals. You
-can also select a range with Shift. Click **Stack selected frames**. Pancake keeps the full
-bracket and adds the partial stack to the project's results. Pin that result
-in Retouch to use it as a donor.
+to recommend an original. **Use suggested source** pins that photo. You can
+also [stack a selection](#browse-sources-and-adjust-the-workspace) and pin
+the resulting image in Retouch as a donor.
 
 Paint with a mouse, finger, pen, or keyboard. Hold Space and drag, switch to
 **Hand**, or use two fingers to pan and pinch. To paint or draw with the

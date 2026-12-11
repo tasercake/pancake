@@ -33,8 +33,9 @@ and windows.
    checkbox to keep the full canvas. For a focus bracket you can also
    [configure slabbing](desktop.md#adjust-a-stack) in **Advanced settings**.
    Choose **Preview framing…** beside the crop setting to check the output
-   boundaries before stacking. **Start stack** checks included files and
-   advances the progress meter as it produces the image.
+   boundaries before stacking. **Start stack** uses all included files by
+   default. When multiple frames are highlighted, choose whether to stack
+   all included files or the highlighted frames.
    [Preview framing](desktop.md#browse-sources-and-adjust-the-workspace)
 3. Use **Fit**, **1:1**, or the zoom buttons to inspect the result.
    Click a thumbnail to inspect a source, or a retained result under **Results**
