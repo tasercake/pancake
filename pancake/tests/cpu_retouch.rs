@@ -6,6 +6,51 @@ use pancake::image_io::RgbImage;
 use pancake::registration::{Affine, Bounds, Resampling, Transform};
 use pancake::retouch::{Brush, Dab, Document, Encoding, Mode};
 
+/// Selecting and clearing an area occupy their own steps in document history.
+///
+/// # Errors
+/// Returns a failed edit, an incorrect history target, or lost saved coverage.
+#[test]
+fn selection_undo_and_redo_round_trip_with_the_project() -> Result<(), String> {
+    use pancake::retouch::{Editor, Input};
+
+    let crop = Bounds::new(0, 0, 16, 16)?;
+    let base = Arc::new(RgbImage::new(16, 16, vec![0.0; 768])?);
+    let mut editor = Editor::new(Document::new(base, crop)?);
+    let send = |editor: &mut Editor, action: &str, text: &str| {
+        editor.input(&Input {
+            action: action.into(),
+            text: text.into(),
+            numbers: [0.0; 3],
+            zoom: None,
+        })
+    };
+    editor.select_rectangle(Bounds::new(2, 3, 6, 7)?)?;
+    let _cleared = send(&mut editor, "mask", "clear")?;
+    let _undone = send(&mut editor, "history", "undo")?;
+    let mut selection = Vec::new();
+    editor.export_selection(&mut selection)?;
+    let expected = pancake::retouch::Mask::read_png(&selection, crop)?;
+    if expected.at(2, 3) != u16::MAX || expected.at(1, 3) != 0 {
+        return Err("Undo must restore the selected area and its exact boundary.".into());
+    }
+    let mut reopened = Editor::new(Document::open(&editor.document().save()?)?);
+    let mut after = Vec::new();
+    reopened.export_selection(&mut after)?;
+    if after != selection {
+        return Err("Saving the document must preserve the selected area.".into());
+    }
+    let _redone = send(&mut editor, "history", "redo")?;
+    if editor.export_selection(Vec::new()).is_ok() {
+        return Err("Redo must clear the selection again.".into());
+    }
+    let _undone = send(&mut reopened, "history", "undo")?;
+    if reopened.export_selection(Vec::new()).is_ok() {
+        return Err("The restored document must be able to undo the selection.".into());
+    }
+    Ok(())
+}
+
 /// Retains the exact donor projection and interpolation recipe across reopening.
 /// # Errors
 /// Returns a geometry, storage or reconstruction error.

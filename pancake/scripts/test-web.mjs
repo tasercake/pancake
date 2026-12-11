@@ -3558,6 +3558,29 @@ test("opening a recent folder preserves the current unsaved result", { timeout: 
     assert.deepEqual(failures, []);
 });
 
+test("Retouch pins an original independently of Compare and keeps the edited export after leaving", { timeout: 40_000 }, async (t) => {
+    const { evaluate } = await openFixture(t);
+    assert.deepEqual(await evaluate(`
+        (async () => {
+            await loadFixtureFrames();
+            const id = await stack();
+            await complete(id);
+            await activate("mode.retouch");
+            reply(await retouchState(id, 1, [1, 2], true));
+            await until(() => control("retouch.status")?.textContent === "Retouch revision");
+            const source = control("retouch.source.original.0");
+            const before = control("retouch.compare.before");
+            if (!source || !before) return false;
+            await activate("retouch.compare.before");
+            await activate("retouch.source.original.0");
+            await until(() => last("retouch-input")?.input?.action === "capture");
+            const kept = control("retouch.compare.before")?.getAttribute("aria-pressed") === "true";
+            await activate("mode.retouch");
+            await activate("export.start");
+            return [kept, control("export.artifact")?.getAttribute("aria-valuetext")];
+        })()
+    `), [true, "Flattened photo"]);
+});
 
 test("Retouch opens to a comparison and keeps its project commands in File", { timeout: 40_000 }, async (t) => {
     const { evaluate, failures } = await openFixture(t);
