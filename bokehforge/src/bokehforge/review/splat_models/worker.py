@@ -3,6 +3,7 @@
 import gc
 import json
 from pathlib import Path
+import subprocess
 import sys
 from time import monotonic
 
@@ -98,10 +99,15 @@ def main(request):
     from triposplat import TripoSplatPipeline
 
     settings = GENERATION_SETTINGS
+    stage("Resolving the specimen description")
+    caption = subprocess.run(
+        [sys.executable, Path(__file__).with_name("describe.py"), models / "caption"],
+        input=json.dumps({"prompt": job["prompt"], "max_tokens": settings["caption_max_tokens"]}),
+        text=True, stdout=subprocess.PIPE, check=True,
+    ).stdout.strip()
     brief = (
-        "A single isolated specimen photographed lengthwise at a three-quarter angle. Focus-stacked "
-        "photomacrograph, all fine details sharply resolved. Neutral gray seamless background. "
-        + job["prompt"]
+        f"{job['prompt']} {caption} Single complete specimen on neutral gray. "
+        "Three-quarter studio identification photograph showing the smallest details sharply throughout."
     )
     stage("Generating the studio photograph")
     image = image_from_text(models, brief, job["seed"], out / "studio.png", settings)

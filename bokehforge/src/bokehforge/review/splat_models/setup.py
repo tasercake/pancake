@@ -15,6 +15,9 @@ from time import monotonic
 from urllib.request import urlopen
 
 from runtime import (
+    CAPTION_FILES,
+    CAPTION_REPO,
+    CAPTION_REVISION,
     SANA_REPO,
     SANA_REVISION,
     TRIPO_COMPONENTS,
@@ -42,6 +45,14 @@ def prepare(runtime):
         local_dir=runtime.photo / "sana",
         token=False,
         allow_patterns=["model_index.json", "*.json", "*.model", "*.safetensors", "LICENSE*"],
+    )
+    stage("Downloading the local specimen-description model")
+    snapshot_download(
+        CAPTION_REPO,
+        revision=CAPTION_REVISION,
+        local_dir=runtime.photo / "caption",
+        token=False,
+        allow_patterns=list(CAPTION_FILES),
     )
     stage("Downloading TripoSplat")
     weights = runtime.shape / "weights"

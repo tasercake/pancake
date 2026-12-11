@@ -25,7 +25,9 @@ uv run --project bokehforge --frozen python research/experiments/splat-generatio
 uv run --project bokehforge --frozen bokehforge review --splat-model-archive "$archive"
 ```
 
-Stackroom uses SANA Sprint to generate a studio photograph locally. TripoSplat
+Stackroom expands the prompt into a visual specimen description using the local
+Qwen3 language model packaged with FLUX.2 klein. SANA Sprint generates a studio
+photograph from the prompt and description. TripoSplat
 infers a 3D Gaussian representation from it. Surface normals determine the
 direction of a broad reflection lobe, and the worker refines color where the
 registered photograph agrees with the rendered surface. The export is a

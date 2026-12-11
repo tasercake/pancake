@@ -9,6 +9,23 @@ from pathlib import Path
 
 SANA_REPO = "Efficient-Large-Model/Sana_Sprint_1.6B_1024px_diffusers"
 SANA_REVISION = "19683c58b7ea290e55cedd8950ae1d86ada7ef96"
+CAPTION_REPO = "black-forest-labs/FLUX.2-klein-4B"
+CAPTION_REVISION = "e7b7dc27f91deacad38e78976d1f2b499d76a294"
+CAPTION_FILES = (
+    "LICENSE.md",
+    "text_encoder/config.json",
+    "text_encoder/generation_config.json",
+    "text_encoder/model-00001-of-00002.safetensors",
+    "text_encoder/model-00002-of-00002.safetensors",
+    "text_encoder/model.safetensors.index.json",
+    "tokenizer/added_tokens.json",
+    "tokenizer/chat_template.jinja",
+    "tokenizer/merges.txt",
+    "tokenizer/special_tokens_map.json",
+    "tokenizer/tokenizer.json",
+    "tokenizer/tokenizer_config.json",
+    "tokenizer/vocab.json",
+)
 TRIPO_REPO = "VAST-AI/TripoSplat"
 TRIPO_REVISION = "56a96e603204ec410c4da60c13ea4fa09a2169a9"
 TRIPO_SOURCE = "VAST-AI-Research/TripoSplat"
@@ -25,7 +42,7 @@ TRIPO_COMPONENTS = {
     "vae/flux2-vae.safetensors": "d64f3a68e1cc4f9f4e29b6e0da38a0204fe9a49f2d4053f0ec1fa1ca02f9c4b5",
     "vae/triposplat_vae_decoder_fp16.safetensors": "ed0d0c3d43b599e326845d0ec70f3cf77be9a55e2d97627ac3b34d2830763cc8",
 }
-WEIGHTS = {SANA_REPO: SANA_REVISION, TRIPO_REPO: TRIPO_REVISION}
+WEIGHTS = {CAPTION_REPO: CAPTION_REVISION, SANA_REPO: SANA_REVISION, TRIPO_REPO: TRIPO_REVISION}
 GENERATION_SETTINGS = {
     "image_size": 1024,
     "image_guidance": 4.5,
@@ -35,6 +52,7 @@ GENERATION_SETTINGS = {
     "shape_shift": 3.0,
     "gaussians": 262144,
     "appearance_steps": 56,
+    "caption_max_tokens": 900,
 }
 MAX_GAUSSIANS = 600_000
 EXPORT_SETTINGS = {
@@ -98,6 +116,7 @@ class ModelRuntime:
 
     def missing(self):
         photo = (
+            *(f"caption/{name}" for name in CAPTION_FILES),
             "sana/model_index.json",
             "sana/text_encoder/model-00001-of-00002.safetensors",
             "sana/text_encoder/model-00002-of-00002.safetensors",

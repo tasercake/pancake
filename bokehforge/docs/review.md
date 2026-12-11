@@ -106,7 +106,8 @@ prompt, then click **Generate**. Include the subject's longest dimension in the
 prompt to set its physical size. For example, describe a green jewel beetle
 that is 32 mm long. Stackroom uses 25 mm when the prompt omits a size.
 
-Stackroom generates a studio photograph and infers an octree of Gaussians from it.
+Stackroom expands the prompt with a local description of the specimen’s shape and
+materials, generates a studio photograph, and infers an octree of Gaussians from it.
 It fits color against the generated photograph and saves a standalone PLY with
 degree-two spherical harmonics for view-dependent color. The host
 automatically assigns a seed and records it with the model revisions and
