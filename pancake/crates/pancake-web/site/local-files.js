@@ -192,8 +192,16 @@ export function stackDecodeQueue(files, decoders) {
                 return undefined;
             }
             const slot = slots.find(slot => slot.index === index)
-                ?? slots.find(slot => slot.pending === null);
+                ?? slots.find(slot => slot.pending === null)
+                ?? slots.find(slot => slot.index < index);
             if (!slot) return undefined;
+            if (slot.pending !== null && slot.index !== index) {
+                // A staged anchor can bypass this decoder. Finish its old request
+                // before giving the same worker another file.
+                await slot.pending;
+                if (closed) return undefined;
+                slot.pending = null;
+            }
             if (slot.pending === null) start(slot, index);
             const result = await slot.pending;
             slot.index = -1;

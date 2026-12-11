@@ -249,6 +249,17 @@ impl Originals<'_> {
                 .ok_or("stack input index out of range")?;
             decode_original(path, &mut self.fallback_buffer)?
         };
+        // A cached anchor can satisfy an earlier request outside this loader.
+        // Release its worker result before scheduling the next sequential source.
+        if let Some(reader) = self.reader(index)
+            && reader.pending.is_some_and(|queued| queued < index)
+        {
+            let _skipped = reader
+                .ready
+                .recv()
+                .map_err(|_| "prefetched file decoder stopped")?;
+            reader.pending = None;
+        }
         self.prefetch(index.saturating_add(self.readers.len()));
         Ok(frame)
     }

@@ -100,3 +100,25 @@ fn parallel_file_loader_keeps_one_request_per_reader() -> Result<(), Box<dyn std
     })?;
     Ok(())
 }
+
+/// A staged original may bypass its reader while the fusion pass continues.
+/// # Errors
+/// Returns fixture failures or a reader left on a skipped source.
+#[test]
+fn staged_source_does_not_block_later_read_ahead() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let paths =
+        ["first.tif", "skipped.tif", "blue.tif", "next.tif"].map(|name| dir.path().join(name));
+    let mut encoder = TiffEncoder::new(File::create(&paths[2])?)?;
+    encoder.write_image::<RGB16>(1, 1, &[0, 0, u16::MAX])?;
+    with_loader(&paths, 1, None, |loader| {
+        let image = loader.load(2)?.into_rgb()?;
+        if image.samples() != [0.0, 0.0, 1.0]
+            || loader.reader(3).and_then(|reader| reader.pending) != Some(3)
+        {
+            return Err("skipping a staged source stopped read-ahead".into());
+        }
+        Ok(())
+    })?;
+    Ok(())
+}
