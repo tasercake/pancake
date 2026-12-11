@@ -587,8 +587,8 @@ class Handler(BaseHTTPRequestHandler):
                       filename="stackroom-ratings.csv")
         elif path == "/api/splats":
             self.json(200, app.splats.assets())
-        elif path == "/api/splats/methods":
-            self.json(200, app.splats.methods())
+        elif path == "/api/splats/generation":
+            self.json(200, app.splats.generation())
         elif path == "/api/splats/asset":
             self.json(200, app.splats.detail(query["id"]))
         elif path == "/api/splats/render":
@@ -852,7 +852,6 @@ def main(argv=None, *, reload_worker=None):
     splats = parser.add_argument_group("Gaussian splats")
     splats.add_argument("--splat-store", type=Path, help="Splat library and generation directory under the shared data root by default")
     splats.add_argument("--splat-root", type=Path, action="append", help="Additional saved Gaussian PLY file or directory, repeatable")
-    splats.add_argument("--splat-inputs", type=Path, help="Directory containing generation inputs")
     splats.add_argument("--splat-model-archive", type=Path, help="Root containing the pinned macro-splat model checkouts and snapshots")
     splats.add_argument("--splat-model-python", type=Path, help="Python executable in the CUDA model environment")
     splats.add_argument("--splat-media-python", type=Path,

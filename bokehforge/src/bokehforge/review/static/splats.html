@@ -81,47 +81,23 @@
         <h2 id="generate-splats-title">Generate splats</h2>
       </div>
       <form id="splat-form">
-        <div class="control"><label for="splat-method">Method</label>
-          <select id="splat-method" name="method" required></select>
+        <div class="control"><label for="splat-example">Example prompts</label>
+          <select id="splat-example" disabled><option value="">Choose an example</option></select>
         </div>
-        <div class="control" id="splat-preset-control"><label for="splat-preset">Research preset</label>
-          <select id="splat-preset"></select>
-        </div>
-        <label class="control">Asset name
-          <input id="splat-name" name="label" type="text" maxlength="140" required>
+        <label class="control">Prompt
+          <textarea id="splat-prompt" name="prompt" rows="4" maxlength="8192" required></textarea>
         </label>
-        <label class="control" id="splat-prompt-control">Prompt
-          <textarea id="splat-prompt" name="prompt" rows="4" maxlength="8192"></textarea>
-        </label>
-        <div id="splat-input-fields"></div>
-        <div class="splat-seeds">
-          <label class="control">Count
-            <input id="splat-count" name="count" type="number" min="1" step="1" value="1" required>
-          </label>
-          <label class="control">Starting seed
-            <input id="splat-seed" name="seed" type="number" min="0" max="4294967295" step="1" required>
-          </label>
-          <label class="control">Seed step
-            <input id="splat-step" name="seed_step" type="number" min="0" max="4294967295" step="1" value="1" required>
-          </label>
-        </div>
-        <details class="splat-settings">
-          <summary>Model settings</summary>
-          <div id="splat-settings"></div>
-          <button class="quiet" type="button" id="splat-defaults">Restore defaults</button>
-        </details>
         <details id="splat-model-setup" hidden>
           <summary>Model setup required</summary>
           <p class="muted">Configure the pinned model environment on the Stackroom host and reopen the tab.</p>
           <ul id="splat-setup-paths"></ul>
         </details>
-        <p id="splat-input-directory" class="muted splat-input-directory" hidden></p>
         <p id="splat-form-message" role="status" hidden></p>
-        <button class="primary" id="splat-start" type="submit" disabled>Queue generation</button>
+        <button class="primary" id="splat-start" type="submit" disabled>Generate</button>
       </form>
       <section class="splat-batches" aria-labelledby="splat-batches-title">
-        <h2 id="splat-batches-title">Generation batches</h2>
-        <p id="splat-batches-empty" class="muted">Queued and completed batches appear here.</p>
+        <h2 id="splat-batches-title">Generation jobs</h2>
+        <p id="splat-batches-empty" class="muted">Queued and completed jobs appear here.</p>
         <ol id="splat-batch-list" aria-live="polite"></ol>
       </section>
     </aside>

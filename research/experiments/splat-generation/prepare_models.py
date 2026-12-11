@@ -1,83 +1,66 @@
-"""Prepare the pinned code and weight cache for selected Stackroom models."""
+"""Install the pinned code and weights for Stackroom's prompt-to-splat generator."""
 
 import argparse
 from pathlib import Path
 import subprocess
 import sys
 
-from huggingface_hub import snapshot_download
+from huggingface_hub import hf_hub_download, snapshot_download
 
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "bokehforge/src/bokehforge/review/splat_models"))
-from runtime import ANYSPLAT, CLIP, FLASH, IDOL, IRIS, QWEN, TEXT, TRELLIS_DECODER, TRIPO, VIST, WAN21, WAN22
+from runtime import (  # noqa: E402
+    MATTE_REPO, MATTE_REVISION, PIPE_REPO, PIPE_REVISION, PIPE_SHA256, SANA_REPO, SANA_REVISION,
+    ZIP_REPO, ZIP_REVISION, ZIP_WEIGHT_FILE, ZIP_WEIGHT_REPO, ZIP_WEIGHT_REVISION, ZIP_WEIGHT_SHA256,
+    ZERO_COMPONENTS, ZERO_REPO, ZERO_REVISION, ModelRuntime, sha256,
+)
 
 
-CODE = {
-    "FlashWorld": ("imlixinyang/FlashWorld", "424db4487de308a39e5137afbe85e7568a96193f"),
-    "TRELLIS": ("microsoft/TRELLIS", "193e0502b5cb3eb5997ec457d5340e95d09b158e"),
-    "TripoSplat": ("VAST-AI-Research/TripoSplat", "d8db9e018b413dd9c4a9fe22463781bf98e8e68d"),
-    "iris-3b": ("speridlabs/iris-3b", "13fcf6a4f7fcb36561eac3daa5ad30d0b0a1822e"),
-    "VIST3A": ("gohyojun15/VIST3A", "d50bc2cdf03d84b7856649aa448720a5cdc5c33d"),
-}
-WAN_TEXT = ["text_encoder/*", "tokenizer/*"]
-DIFFUSERS = ["model_index.json", "transformer/*", "scheduler/*", "vae/*"]
-SHARED_IMAGE_ENCODERS = ["background_removal/*", "clip_vision/*", "vae/flux2-vae.safetensors"]
+def prepare(runtime):
+    photo, views = runtime.photo, runtime.views
+    snapshot_download(SANA_REPO, revision=SANA_REVISION, local_dir=photo / "sana", token=False,
+                      allow_patterns=["model_index.json", "*.json", "*.model", "*.safetensors", "LICENSE*"])
+    snapshot_download(MATTE_REPO, revision=MATTE_REVISION, local_dir=photo / "matte", token=False,
+                      allow_patterns=["model.safetensors", "config.json", "birefnet.py", "BiRefNet_config.py"])
+    snapshot_download(ZERO_REPO, revision=ZERO_REVISION, local_dir=views / "weights", token=False,
+                      allow_patterns=["*.json", "*.safetensors", "tokenizer/merges.txt"])
+    hf_hub_download(PIPE_REPO, "pipeline.py", revision=PIPE_REVISION, local_dir=views, token=False)
+    hf_hub_download(ZIP_WEIGHT_REPO, ZIP_WEIGHT_FILE, revision=ZIP_WEIGHT_REVISION, local_dir=views, token=False)
+    checkout = views / "ZipSplat"
+    if not checkout.exists():
+        subprocess.run(["git", "clone", "--filter=blob:none", "--no-checkout",
+                        f"https://github.com/{ZIP_REPO}.git", str(checkout)], check=True)
+        subprocess.run(["git", "-C", str(checkout), "sparse-checkout", "set", "--no-cone",
+                        "/zipsplat/", "/LICENSE"], check=True)
+        subprocess.run(["git", "-C", str(checkout), "checkout", "--detach", ZIP_REVISION], check=True)
+    actual = subprocess.check_output(["git", "-C", str(checkout), "rev-parse", "HEAD"], text=True).strip()
+    if actual != ZIP_REVISION:
+        raise ValueError(f"Expected ZipSplat at {ZIP_REVISION}; found {actual}")
 
+    digests = {views / "pipeline.py": PIPE_SHA256, views / ZIP_WEIGHT_FILE: ZIP_WEIGHT_SHA256}
+    digests.update({views / "weights" / name: digest for name, digest in ZERO_COMPONENTS.items()})
+    for path, expected in digests.items():
+        if sha256(path) != expected:
+            raise ValueError(f"Digest mismatch at {path}")
 
-def checkout(folder, name):
-    repo, commit = CODE[name]
-    path = folder / name
-    if path.exists():
-        current = subprocess.check_output(["git", "-C", str(path), "rev-parse", "HEAD"], text=True).strip()
-        if current != commit:
-            raise ValueError(f"{path} is at {current}. Use a separate archive for {commit}.")
-        return
-    folder.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["git", "clone", "--filter=blob:none", "--no-checkout", f"https://github.com/{repo}.git", str(path)], check=True)
-    subprocess.run(["git", "-C", str(path), "checkout", "--detach", commit], check=True)
-    subprocess.run(["git", "-C", str(path), "submodule", "update", "--init", "--recursive"], check=True)
+    parser_env = photo / "subject-parser/venv"
+    if not (parser_env / "bin/python").is_file():
+        subprocess.run(["uv", "venv", "--python", "3.11.9", str(parser_env)], check=True)
+    subprocess.run(["uv", "pip", "sync", "--python", str(parser_env / "bin/python"),
+                    str(Path(__file__).with_name("requirements-subject-parser.txt"))], check=True)
+    subprocess.run(["uv", "pip", "install", "--no-deps", "--python", sys.executable, "--target",
+                    str(photo / "python-deps"), "kornia==0.8.2", "kornia-rs==0.1.9"], check=True)
+    if missing := runtime.missing():
+        raise FileNotFoundError(f"The pinned runtime is incomplete. Missing {missing[0]}")
+    print(f"Prepared the prompt-to-splat models at {views.parent}")
 
 
 def main():
-    cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("archive", type=Path)
-    cli.add_argument("models", nargs="+", choices=["flashworld", "trellis", "vist3a", "triposplat", "idol", "iris"])
-    args = cli.parse_args()
-    base = args.archive.expanduser().resolve() / "macro-splats/dependencies"
-    follow = base.parents[1] / "macro-splat-followup/dependencies"
-
-    def fetch(folder, pin, patterns):
-        name, revision = pin
-        cache = folder / "hf" if folder else None
-        snapshot_download(name, revision=revision, allow_patterns=patterns, cache_dir=cache)
-
-    for name in dict.fromkeys(args.models):
-        if name == "flashworld":
-            checkout(base, "FlashWorld")
-            fetch(base, FLASH, ["model.ckpt"])
-            fetch(base, WAN22, [*WAN_TEXT, "transformer/config.json", "vae/*", "scheduler/*"])
-        elif name == "trellis":
-            checkout(base, "TRELLIS")
-            fetch(base, TEXT, ["pipeline.json", "ckpts/*txt_dit_XL*"])
-            fetch(base, TRELLIS_DECODER, ["ckpts/ss_dec_conv3d_16l8_fp16.*", "ckpts/slat_dec_gs_swin8_B_64l8gs32_fp16.*"])
-            fetch(base, CLIP, ["*.json", "merges.txt", "model.safetensors"])
-        elif name == "vist3a":
-            checkout(follow, "VIST3A")
-            fetch(base, WAN22, WAN_TEXT)
-            fetch(follow, WAN21, DIFFUSERS)
-            fetch(follow, VIST, ["anysplat_stitched.pth", "vist3a_1.3b_lora_ema/*"])
-            fetch(follow, ANYSPLAT, ["*.json", "*.safetensors"])
-        elif name in {"triposplat", "idol"}:
-            checkout(follow, "TripoSplat")
-            models = ["diffusion_models/triposplat_fp16.safetensors", "vae/triposplat_vae_decoder_fp16.safetensors"]
-            fetch(follow, TRIPO, [*SHARED_IMAGE_ENCODERS, *models] if name == "triposplat" else SHARED_IMAGE_ENCODERS)
-            if name == "idol":
-                fetch(follow, IDOL, ["diffusion_models/idol_fp16.safetensors", "vae/idol_decoder_fp16.safetensors"])
-        else:
-            checkout(follow, "iris-3b")
-            fetch(follow, IRIS, ["turbo/*"])
-            fetch(None, QWEN, ["*.json", "*.safetensors", "*.txt", "*.jinja"])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("archive", type=Path)
+    args = parser.parse_args()
+    prepare(ModelRuntime(args.archive, archive=args.archive, python=sys.executable))
 
 
 if __name__ == "__main__":

@@ -105,27 +105,22 @@
 .splat-camera-help { margin: 0; padding: .55rem .75rem; background: var(--panel); font-size: .75rem; }
 .camera-mesh { display: flex; align-items: center; gap: .3rem; min-height: 29px; }
 
-#splat-form, #splat-input-fields, #splat-settings { display: grid; gap: .6rem; }
-#splat-form { padding: .75rem; }
-#splat-form :is(input[type="text"], input[type="number"], textarea), #splat-filter {
+#splat-form { display: grid; gap: .6rem; padding: .75rem; }
+#splat-form textarea, #splat-filter {
   min-width: 0;
   width: 100%;
   padding: .35rem .5rem;
   color: var(--ink);
 }
 #splat-form textarea { min-height: 3.7rem; resize: vertical; }
-#splat-form input[type="text"], #splat-filter {
+#splat-filter {
   font: inherit;
   background: var(--raised);
   border: 1px solid var(--field-stroke);
   border-radius: 4px;
 }
-.splat-seeds { display: grid; grid-template-columns: .8fr 1.2fr 1fr; gap: .45rem; }
-.splat-seeds label { align-content: space-between; }
-.splat-settings summary, #splat-model-setup summary, #splat-missing summary { cursor: pointer; }
-#splat-settings { padding-block: .6rem; }
-.splat-setting-check { display: flex; align-items: center; gap: .35rem; }
-.splat-input-directory, #splat-form-message, #splat-batches-empty { margin: 0; overflow-wrap: anywhere; }
+#splat-model-setup summary, #splat-missing summary { cursor: pointer; }
+#splat-form-message, #splat-batches-empty { margin: 0; overflow-wrap: anywhere; }
 #splat-setup-paths, #splat-missing-list { padding-inline-start: 1.1rem; overflow-wrap: anywhere; font-size: .75rem; }
 .splat-batches { border-block-start: 1px solid var(--stroke); padding: .75rem; }
 #splat-batches-empty { margin-block-start: .5rem; }

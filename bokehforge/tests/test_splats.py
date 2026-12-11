@@ -7,109 +7,28 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from scipy.spatial.transform import Rotation
 
 from bokehforge.review.events import Events
 from bokehforge.review.server import ReviewServer
 from bokehforge.review.splat_library import GAUSSIAN_PROPERTIES, load_asset, ply_count
-from bokehforge.review.splat_methods import SEED_MODULUS, input_path, seed_at, validate_batch
-from bokehforge.review.splat_models.flashworld_cameras import read_orbit, source_trajectory
-from bokehforge.review.splats import Splats, WORKER
+from bokehforge.review.splat_models.calibration import fields, raw_rows
+from bokehforge.review.splat_models.prompt import prompt_request
+from bokehforge.review.splats import Splats
 
 
-def test_generation_settings_use_research_defaults_and_accept_large_batches():
-    flash = validate_batch({"method": "flashworld", "count": 1_000_003})
-    assert flash["seed"] == 73
-    assert (flash["settings"]["arc"], flash["settings"]["orbit_elevation"]) == (360, 90)
-    assert flash["settings"]["spherical_orbit"] and flash["settings"]["isolate_subject"]
-    assert validate_batch({"method": "vist3a"})["settings"]["spherical_orbit"]
-    assert not validate_batch({"method": "vist3a"})["settings"]["sh_dc_only"]
-    assert validate_batch({"method": "vist3a", "settings": {"sh_dc_only": True}})["settings"]["sh_dc_only"]
-    assert flash["settings"]["timesteps"] == [0, 250, 500, 750]
-    assert seed_at(flash, flash["count"] - 1) == 1_000_075
-    assert seed_at({**flash, "seed": SEED_MODULUS - 1}, 1) == 0
-    idol = validate_batch({"method": "idol"})["settings"]
-    assert (idol["gaussians"], idol["steps"], idol["iris_width"], idol["iris_height"]) == (262144, 50, 1344, 896)
-    with pytest.raises(ValueError, match="timesteps"):
-        validate_batch({"method": "flashworld", "settings": {"trajectory": "orbit.json", "timesteps": [2.5, 10]}})
-    with pytest.raises(ValueError, match="Unknown generation settings"):
-        validate_batch({"method": "idol", "settings": {"command": "unknown"}})
-    with pytest.raises(ValueError, match="at least three"):
-        validate_batch({"method": "flashworld", "settings": {"views": 2}})
+@pytest.mark.parametrize("form", [
+    {}, {"prompt": ""}, {"prompt": 1}, {"prompt": "leaf", "method": "flashworld"},
+    {"prompt": "leaf", "seed": 42}, {"prompt": "leaf", "count": 2},
+])
+def test_splat_requests_accept_only_a_nonempty_prompt(form):
+    with pytest.raises(ValueError, match="prompt"):
+        prompt_request(form)
 
 
-def test_flashworld_spherical_orbit_covers_both_poles_and_aims_at_one_pivot():
-    settings = validate_batch({"method": "flashworld"})["settings"]
-    trajectory = read_orbit(settings)
-    poses = trajectory["cameras"]
-    center = np.array([0, 0, -settings["distance"]])
-    offsets = np.array([p["position"] for p in poses]) - center
-    radius = np.linalg.norm(offsets, axis=1)
-    forward = Rotation.from_quat([p["quaternion_wxyz"] for p in poses], scalar_first=True).apply([0, 0, -1])
-    np.testing.assert_allclose(radius, settings["distance"])
-    np.testing.assert_allclose(forward, -offsets / radius[:, None], atol=1e-12)
-    assert len(poses) == len(np.unique(offsets, axis=0)) == 24
-    assert poses[0]["position"] == [0, 0, 0]
-    north = offsets[:, 1].argmax()
-    south = offsets[:, 1].argmin()
-    np.testing.assert_array_equal(offsets[[north, south]], [[0, settings["distance"], 0], [0, -settings["distance"], 0]])
-    assert "+90°" in poses[north]["label"]
-    assert "−90°" in poses[south]["label"]
-    review = source_trajectory(trajectory, .8, [1, 2, 3])["cameras"]
-    review_center = center * .8 + [1, 2, 3]
-    np.testing.assert_allclose(np.array([p["position"] for p in review]) - review_center, .8 * offsets)
-    assert review[north]["label"] == poses[north]["label"]
-    # Check azimuth coverage between the poles at several latitudes.
-    azimuths, elevations = np.meshgrid(np.arange(0, 360, 15), np.arange(-75, 76, 15))
-    yaws, pitches = np.deg2rad(azimuths.ravel()), np.deg2rad(elevations.ravel())
-    samples = np.stack((np.cos(pitches) * np.sin(yaws), np.sin(pitches), np.cos(pitches) * np.cos(yaws)), axis=1)
-    assert np.min(np.max(samples @ (offsets / radius[:, None]).T, axis=1)) >= np.cos(np.deg2rad(35))
-
-    short_arc = read_orbit({**settings, "arc": 18})["cameras"]
-    assert all(p["position"][1] == 0 for p in short_arc)
-    last = Rotation.from_quat(short_arc[-1]["quaternion_wxyz"], scalar_first=True)
-    assert last.as_rotvec(degrees=True)[1] == pytest.approx(18)
-    raised = {**settings, "orbit_elevation": 32}
-    del raised["spherical_orbit"]
-    legacy = read_orbit(raised)["cameras"]
-    yaw = np.arctan2([p["position"][0] for p in legacy],
-                     [p["position"][2] + settings["distance"] for p in legacy]) % (2 * np.pi)
-    np.testing.assert_allclose(np.diff(np.append(yaw, 2 * np.pi)), 2 * np.pi / settings["views"])
-    assert min(p["position"][1] for p in legacy) == 0
-
-
-def test_flashworld_custom_cameras_are_rebased_in_ply_space(tmp_path):
-    trajectory = tmp_path / "poses.json"
-    first = Rotation.from_euler("y", 90, degrees=True)
-    poses = [
-        {"quaternion_wxyz": first.as_quat(scalar_first=True).tolist(), "position": [2, 3, 4],
-         "intrinsics_px": [500, 500, 352, 240]},
-        {"quaternion_wxyz": [1, 0, 0, 0], "position": [2, 3, 5], "intrinsics_px": [500, 500, 352, 240]},
-    ]
-    trajectory.write_text(json.dumps({"resolution": [2, 480, 704], "cameras": poses}))
-    source = source_trajectory(read_orbit({"trajectory": str(trajectory)}), .5)
-    origin, second = source["cameras"]
-    assert source["space"] == "source"
-    assert origin["position"] == [0, 0, 0]
-    np.testing.assert_allclose(origin["quaternion_wxyz"], [1, 0, 0, 0], atol=1e-12)
-    np.testing.assert_allclose(second["position"], [-.5, 0, 0], atol=1e-12)
-    np.testing.assert_allclose(second["quaternion_wxyz"], first.inv().as_quat(scalar_first=True), atol=1e-12)
-    assert second["intrinsics_px"] == [500, 500, 352, 240]
-
-
-def test_input_templates_stay_inside_input_folder(tmp_path):
-    inputs = tmp_path / "inputs"
-    inputs.mkdir()
-    local = inputs / "scene-17.png"
-    local.touch()
-    assert input_path(inputs, "image", "scene-{seed}.png", 17) == local
-    with pytest.raises(ValueError, match="inside"):
-        input_path(inputs, "image", "../outside.png", 17)
-    (inputs / "folder").mkdir()
-    with pytest.raises(ValueError, match="Input is unavailable"):
-        input_path(inputs, "image", "folder", 17)
-    with pytest.raises(ValueError, match="Only"):
-        input_path(inputs, "image", "{other}.png", 17)
+def test_splat_prompt_declares_extent_or_uses_macro_default():
+    assert prompt_request({"prompt": "A leaf"})["extent_m"] == .025
+    subject = prompt_request({"prompt": "  A 3.2 cm    jewel beetle  "})
+    assert subject == {"prompt": "A 3.2 cm    jewel beetle", "label": "A 3.2 cm jewel beetle", "extent_m": .032}
 
 
 @pytest.mark.parametrize(("rest", "degree"), [(0, 0), (45, 3), (72, 4)])
@@ -169,45 +88,50 @@ def test_splat_source_download_and_renderer_bind_to_asset_revision(tmp_path, mon
             worker.join()
 
 
-def test_flashworld_batch_publishes_each_asset_with_its_staging_mesh(tmp_path, monkeypatch):
+def test_prompt_job_publishes_one_calibrated_directional_asset(tmp_path, monkeypatch):
     store = tmp_path / "splats"
-    inputs = store / "inputs"
-    inputs.mkdir(parents=True)
-    for seed in (72, 73):
-        (inputs / f"stage-{seed}.glb").write_bytes(f"glTF{seed}".encode())
+    store.mkdir()
     (store / "runtime.json").write_text(json.dumps({"python": sys.executable}))
     jobs = store / "jobs"
     jobs.mkdir()
-    (jobs / "retired.json").write_text(json.dumps({"id": "retired", "method": "rgbd-mesh", "status": "queued"}))
+    (jobs / "historical.json").write_text(json.dumps({
+        "id": "historical", "method": "flashworld", "status": "completed", "count": 2, "completed": 2,
+        "created": "2020-01-01T00:00:00+00:00", "label": "Past batch",
+    }))
 
-    # Replace only inference so the queue still exercises the real model worker and GLB export.
-    properties = sorted(GAUSSIAN_PROPERTIES)
-    ply = "ply\nformat ascii 1.0\nelement vertex 1\n"
-    ply += "".join(f"property float {field}\n" for field in properties)
-    ply += "end_header\n" + " ".join("0" for _ in properties) + "\n"
+    names = sorted(GAUSSIAN_PROPERTIES) + [f"f_rest_{i}" for i in range(9)]
+    points = np.stack(np.meshgrid(*[np.linspace(-.5, .5, 10)] * 3), axis=-1).reshape(-1, 3)
+    indices = {name: i for i, name in enumerate(names)}
+    data = np.zeros((len(points), len(names)), dtype="<f4")
+    data[:, [indices[axis] for axis in "xyz"]] = points
+    data[:, indices["rot_0"]] = 1
+    data[:, [indices[f"scale_{i}"] for i in range(3)]] = -4
+    data[:, indices["f_rest_0"]] = .1
+    properties = "".join(f"property float {key}\n" for key in names)
+    raw = tmp_path / "input.ply"
+    raw.write_bytes(
+        f"ply\nformat binary_little_endian 1.0\nelement vertex {len(points)}\n{properties}end_header\n".encode()
+        + data.tobytes(),
+    )
+
     worker = tmp_path / "worker.py"
-    worker.write_text(f"""import json
-import runpy
+    worker.write_text(f"""import hashlib
+import json
+from pathlib import Path
+from shutil import copyfile
 import sys
-from types import SimpleNamespace
 
-def generate(runtime, job, output):
-    (output / "source.ply").write_text({ply!r})
-    return {{"gaussians": 1}}
-
-sys.modules["text_models"] = SimpleNamespace(
-    stage=lambda label: print("STACKROOM_STAGE", label, flush=True),
-    write_json=lambda path, value: path.write_text(json.dumps(value)),
-    flashworld=generate,
-)
-sys.modules["torch"] = SimpleNamespace(
-    cuda=SimpleNamespace(is_available=lambda: True, get_device_capability=lambda: (8, 6),
-                         synchronize=lambda: None, get_device_name=lambda: "Test GPU",
-                         max_memory_allocated=lambda: 0),
-    set_num_threads=lambda count: None,
-    __version__="test",
-)
-runpy.run_path({str(WORKER)!r}, run_name="__main__")
+request = Path(sys.argv[1])
+job = json.loads(request.read_text())["job"]
+assert set(job) == {{"model_paths", "prompt", "seed"}}
+assert job["prompt"] == "A 32 mm jewel beetle" and 0 <= job["seed"] < 2**32
+print("STACKROOM_STAGE Reconstructing Gaussians from the posed views", flush=True)
+output = request.parent / "native.ply"
+copyfile({str(raw)!r}, output)
+request.with_name("generation.json").write_text(json.dumps({{
+    "up": "z", "source_ply_sha256": hashlib.sha256(output.read_bytes()).hexdigest(),
+    "prompt": job["prompt"], "seed": job["seed"],
+}}))
 """)
     monkeypatch.setattr("bokehforge.review.splats.WORKER", worker)
 
@@ -219,38 +143,39 @@ runpy.run_path({str(WORKER)!r}, run_name="__main__")
             assert name == "splats"
             value = snapshot()
             snapshots.append(value)
-            if value["jobs"] and value["jobs"][0]["status"] in {"failed", "completed"}:
+            if any(job["id"] != "historical" and job["status"] in {"failed", "completed"} for job in value["jobs"]):
                 complete.set()
 
     app = Splats(SimpleNamespace(root=tmp_path, splat_store=store), Subscriber())
     try:
-        assert not app.jobs
-        assert set(app.methods()["methods"]) == {"flashworld", "trellis", "vist3a", "triposplat", "idol"}
-        for method in ("rgbd", "rgbd-mesh"):
-            with pytest.raises(ValueError, match="Choose a generation method"):
-                app.start({"method": method})
-        monkeypatch.setattr(app.runtime, "missing", lambda *args, **kwargs: [])
-        job = app.start({"method": "flashworld",
-                         "settings": {"mesh": "stage-{seed}.glb", "mesh_scale": 1.5},
-                         "count": 2, "seed": 72})
+        assert app.jobs["historical"]["status"] == "completed"
+        assert set(app.generation()) == {"examples", "missing"}
+        assert len(app.generation()["examples"]) > 1
+        with pytest.raises(ValueError, match="Install the pinned model runtime"):
+            app.start({"prompt": "A leaf"})
+        monkeypatch.setattr(app.runtime, "missing", lambda: [])
+        job = app.start({"prompt": "A 32 mm jewel beetle"})
         assert complete.wait(timeout=20)
-        final, = snapshots[-1]["jobs"]
-        assert (final["status"], final["completed"], final["error"]) == ("completed", 2, None)
-        assert {snapshot["serial"] for snapshot in snapshots} == {0, 1, 2}
+        final = next(item for item in snapshots[-1]["jobs"] if item["id"] == job["id"])
+        assert (final["status"], final["completed"], final["error"]) == ("completed", 1, None)
+        assert {snapshot["serial"] for snapshot in snapshots} == {0, 1}
         assert not list((store / "generated" / job["id"]).glob(".building-*"))
-        assets = app.assets()["assets"]
-        assert [asset["seed"] for asset in assets] == [72, 73]
-        for asset in assets:
-            cloud = app.file(asset["id"], "ply")
-            assert cloud.name == "source.ply"
-            assert ply_count(cloud) == asset["gaussians"]
-            mesh = app.file(asset["id"], "mesh")
-            assert mesh.read_bytes() == (inputs / f"stage-{asset['seed']}.glb").read_bytes()
-            assert app.detail(asset["id"])["mesh_transform"] == {
-                "scale": 1.5, "translation": [0, 0, 0], "rotation": [0, 0, 0],
-            }
-            assert json.loads(cloud.with_name("generation.json").read_text())["ply_sha256"]
+        asset, = app.assets()["assets"]
+        assert asset["method"] == "Text-to-splat"
+        assert asset["sh_degree"] == 1
+        cloud = app.file(asset["id"], "ply")
+        assert cloud.name == "source.ply"
+        assert ply_count(cloud) == asset["gaussians"]
+        assert np.ptp(fields(raw_rows(cloud)[0], "xyz"), axis=0).max() == pytest.approx(.032)
+        with pytest.raises(KeyError):
+            app.file(asset["id"], "mesh")
+        assert len(app.detail(asset["id"])["views"]) == 8
+        receipt = json.loads(cloud.with_name("generation.json").read_text())
+        assert receipt["seed"] == asset["seed"]
+        assert receipt["gaussians"] == asset["gaussians"]
+        assert receipt["extent_m"] == .032 and receipt["ply_sha256"]
+        assert not cloud.with_name("native.ply").exists()
         app.refresh()
-        assert app.assets()["assets"] == assets
+        assert app.assets()["assets"] == [asset]
     finally:
         app.close()

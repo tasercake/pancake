@@ -10,8 +10,7 @@ const $ = (id) => document.getElementById(id);
 const formatter = new Intl.NumberFormat();
 const entries = new Map();
 const batchItems = new Map();
-const fields = new Map();
-let methods;
+let generation;
 let connected = false;
 let libraryVersion;
 let libraryRequest = 0;
@@ -252,132 +251,32 @@ $("camera-mode").addEventListener("change", (event) => {
     : "Drag to orbit, right-drag to pan, and scroll to dolly. With the viewer focused, use arrow keys to orbit and A/D, R/F, W/S to pan and dolly.";
 });
 
-function renderField(key, spec) {
-  const setting = node("div", null, spec.kind === "boolean" ? "splat-setting-check" : "control");
-  const label = node("label", spec.label);
-  let input;
-  if (spec.kind === "choice") {
-    input = node("select");
-    input.replaceChildren(...spec.choices.map((value) => new Option(formatter.format(value), String(value))));
-  } else if (spec.kind === "textarea") {
-    input = node("textarea");
-    input.rows = 4;
-  } else {
-    input = node("input");
-    input.type = ({ boolean: "checkbox", integer: "number", number: "number" })[spec.kind] ?? "text";
-    if (spec.min != null && input.type === "number") input.min = String(spec.min);
-    if (spec.max != null && input.type === "number") input.max = String(spec.max);
-    if (input.type === "number") input.step = spec.kind === "integer" ? "1" : "any";
-    if (spec.kind === "path") input.autocomplete = "off";
-  }
-  input.id = `splat-setting-${key}`;
-  input.name = key;
-  label.htmlFor = input.id;
-  input.required = !!spec.required || ["integer", "number", "list"].includes(spec.kind);
-  if (spec.kind === "boolean") {
-    input.checked = spec.default;
-    setting.append(input, label);
-  } else {
-    input.value = Array.isArray(spec.default) ? spec.default.join(", ") : String(spec.default);
-    setting.append(label, input);
-  }
-  if (spec.hint) {
-    const hint = node("small", spec.hint, "muted");
-    hint.id = `splat-hint-${key}`;
-    input.setAttribute("aria-describedby", hint.id);
-    setting.append(hint);
-  }
-  const choices = methods.choices[key];
-  if (spec.kind === "path" && choices?.length) {
-    const options = node("datalist");
-    options.id = `splat-options-${key}`;
-    options.replaceChildren(...choices.map((value) => new Option(value)));
-    input.setAttribute("list", options.id);
-    setting.append(options);
-  }
-  fields.set(key, { spec, input });
-  return setting;
-}
-
-function currentMethod() {
-  return methods?.methods[$("splat-method").value];
-}
-
-function applyPreset() {
-  const method = currentMethod();
-  const label = $("splat-preset").value;
-  const preset = method.presets[label];
-  $("splat-name").value = preset ? label : method.label.split(" · ")[0];
-  $("splat-prompt").value = preset?.prompt ?? "";
-  $("splat-seed").value = preset?.seed ?? 42;
-}
-
-function renderSettings() {
-  const method = currentMethod();
-  const settings = $("splat-settings");
-  const inputs = $("splat-input-fields");
-  settings.replaceChildren();
-  inputs.replaceChildren();
-  fields.clear();
-  for (const [key, spec] of Object.entries(method.fields)) {
-    const mainInput = key === "image" || spec.required && spec.kind === "path";
-    (mainInput ? inputs : settings).append(renderField(key, spec));
-  }
-  fields.get("image")?.input.addEventListener("input", generationState);
-  $("splat-input-directory").hidden = ![...fields.values()].some(({ spec }) => spec.kind === "path");
-  generationState();
-}
-
-function selectMethod() {
-  const method = currentMethod();
-  if (!method) return;
-  const names = Object.keys(method.presets);
-  $("splat-preset").replaceChildren(...names.map((name) => new Option(name, name)));
-  $("splat-preset-control").hidden = !names.length;
-  $("splat-prompt-control").hidden = !names.length;
-  applyPreset();
-  renderSettings();
-  formMessage("");
-}
+const example = $("splat-example");
+const prompt = $("splat-prompt");
 
 function generationState() {
-  const method = currentMethod();
-  const needsIris = fields.has("image") && !fields.get("image").input.value.trim();
-  const missing = method ? (needsIris ? method.iris_missing : method.missing) : [];
-  $("splat-model-setup").hidden = !missing.length;
-  $("splat-setup-paths").replaceChildren(...missing.map((path) => node("li", path)));
-  $("splat-start").disabled = !connected || !method || submitting || !!missing.length;
+  $("splat-start").disabled = !connected || !generation || submitting
+    || !!generation.missing.length || !prompt.value.trim();
 }
 
-function readSetting(spec, input) {
-  if (spec.kind === "boolean") return input.checked;
-  if (spec.kind === "number" || spec.kind === "integer") return input.valueAsNumber;
-  if (spec.kind === "choice") return typeof spec.default === "number" ? Number(input.value) : input.value;
-  const value = input.value.trim();
-  if (spec.kind === "list") {
-    const numbers = value.split(/[\s,]+/).filter(Boolean).map(Number);
-    if (!numbers.length || numbers.some((number) => !Number.isFinite(number))) {
-      throw new Error(`Enter a comma-separated list of numbers for ${spec.label.toLowerCase()}.`);
-    }
-    return numbers;
-  }
-  return value;
-}
+example.addEventListener("change", () => {
+  if (example.value) prompt.value = generation.examples[example.value];
+  formMessage("");
+  generationState();
+});
+prompt.addEventListener("input", () => {
+  if (example.value && generation.examples[example.value] !== prompt.value) example.value = "";
+  generationState();
+});
 
-$("splat-method").addEventListener("change", selectMethod);
-$("splat-preset").addEventListener("change", applyPreset);
-$("splat-defaults").addEventListener("click", renderSettings);
 $("splat-form").addEventListener("submit", async (event) => {
   event.preventDefault();
+  if ($("splat-start").disabled) return;
   submitting = true;
   generationState();
   try {
-    const job = await request("/api/splats/batches", {
-      method: $("splat-method").value, label: $("splat-name").value, prompt: $("splat-prompt").value,
-      count: $("splat-count").valueAsNumber, seed: $("splat-seed").valueAsNumber, seed_step: $("splat-step").valueAsNumber,
-      settings: Object.fromEntries([...fields].map(([name, { spec, input }]) => [name, readSetting(spec, input)])),
-    });
-    formMessage(`Queued ${formatter.format(job.count)} ${job.count === 1 ? "asset" : "assets"}.`);
+    await request("/api/splats/batches", { prompt: prompt.value.trim() });
+    formMessage("Generation queued.");
   } catch (error) {
     formMessage(error.message, true);
   } finally {
@@ -386,13 +285,14 @@ $("splat-form").addEventListener("submit", async (event) => {
   }
 });
 
-async function readMethods() {
+async function readGeneration() {
   try {
-    methods = await request("/api/splats/methods");
-    $("splat-method").replaceChildren(...Object.entries(methods.methods).map(([id, method]) => new Option(method.label, id)));
-    $("splat-method").value = methods.default;
-    $("splat-input-directory").textContent = `Input folder ${methods.inputs}`;
-    selectMethod();
+    generation = await request("/api/splats/generation");
+    example.append(...Object.keys(generation.examples).map((title) => new Option(title, title)));
+    example.disabled = false;
+    $("splat-model-setup").hidden = !generation.missing.length;
+    $("splat-setup-paths").replaceChildren(...generation.missing.map((path) => node("li", path)));
+    generationState();
   } catch (error) {
     formMessage(error.message, true);
   }
@@ -471,5 +371,5 @@ const socket = new WorkspaceSocket((event, data) => {
   generationState();
 });
 
-readMethods();
+readGeneration();
 socket.connect();

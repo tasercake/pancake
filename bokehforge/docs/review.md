@@ -101,42 +101,20 @@ an absolute path, and optional `label`, `id`, `method`, and `up` (`y` or `z`)
 fields. Place `generation.json`, `trajectory.json`, and optionally `backing.glb`
 beside a PLY to supply its recipe, OpenGL camera-to-world poses, and mesh.
 
-In **Generate splats**, select FlashWorld, TRELLIS-text-xlarge, VIST3A-1.3B,
-TripoSplat, or Idol. Use an editable research preset or enter your own prompt. For
-TripoSplat or Idol, choose an image relative to the input folder or leave the
-image blank to use Iris. **Model settings** exposes the method-specific
-dimensions, samplers, and conditioning controls. You can also attach a
-staging mesh to a learned model's output. [Pinned CUDA model setup](../../research/experiments/splat-generation/README.md)
+In **Generate splats**, enter a description or pick an example to fill the
+prompt, then click **Generate**. Include the subject's longest dimension in the
+prompt to set its physical size. For example, describe a green jewel beetle
+that is 32 mm long. Stackroom uses 25 mm when the prompt omits a size.
 
-FlashWorld starts with a **spherical orbit**. It places cameras around the
-subject, including straight down from above (+90°) and straight up from below
-(−90°). Stackroom fits the saved orbit to the visible subject and records the
-conditioning poses with the asset. Describe the complete subject, with room
-around the silhouette. **Isolate the full-orbit subject** trims splats beyond
-the **Subject radius / camera radius**
-setting. Increase the ratio or disable isolation to include a wider setting.
-Lower the elevation limit for a narrower band, turn off **Spherical orbit** for
-a raised orbit, or use a shorter arc or calibrated trajectory for a specific
-view.
+Stackroom generates a studio image, synthesizes six posed views, and
+reconstructs a standalone Gaussian PLY with view-dependent color. The host
+automatically assigns a seed and records it with the model revisions and
+generation settings. [Pinned CUDA model setup](../../research/experiments/splat-generation/README.md)
 
-VIST3A requests spherical motion in its video prompt and saves the estimated
-camera poses. For every asset, **Camera view** offers exact overhead and
-underside review views alongside any available asset cameras.
-
-Choose a count, starting seed, and seed step. Seeds wrap through the unsigned
-32-bit range. Stackroom runs batches serially on the host. Each completed PLY
-is saved with a generation receipt and appears in the library immediately.
-Cancel a batch to stop it and keep the completed assets. The batch log shows
-setup, inference, and failures. Generated files live under `generated/` in
-the splat store.
-
-### Supply generation inputs
-
-Put conditioning images, FlashWorld camera trajectories, and staging meshes
-under `.bokehforge/splats/inputs` in the shared data root or set
-`--splat-inputs DIRECTORY`. Enter filenames relative to that directory. Use
-`{seed}` in a filename to select a different input for each asset in a batch.
-Set the scale, rotation, and translation of a staging GLB in **Model settings**.
+Jobs run serially on the Stackroom host. Cancel a queued or running job from
+the job list. The log shows model setup, inference, and any failures. Completed
+PLYs appear in **Saved splats** and are stored under `generated/` in the splat
+store.
 
 ## Set up the stackers
 

@@ -1,39 +1,64 @@
-"""Resolve the pinned model setup in a local, separately installed runtime."""
+"""Pin Stackroom's prompt-to-splat models and resolve the offline CUDA runtime."""
 
+from hashlib import file_digest
+import importlib.util
 import json
 import os
 from pathlib import Path
 
 
-TEXT = ("microsoft/TRELLIS-text-xlarge", "e0b00432b8e3a8ecee0df806ab1df9f7281f2be4")
-TRELLIS_DECODER = ("JeffreyXiang/TRELLIS-image-large", "25e0d31ffbebe4b5a97464dd851910efc3002d96")
-CLIP = ("openai/clip-vit-large-patch14", "32bd64288804d66eefd0ccbe215aa642df71cc41")
-FLASH = ("imlixinyang/FlashWorld", "6a8e88c6f88678ac098e4c82675f0aee555d6e5d")
-WAN22 = ("Wan-AI/Wan2.2-TI2V-5B-Diffusers", "b8fff7315c768468a5333511427288870b2e9635")
-WAN21 = ("Wan-AI/Wan2.1-T2V-1.3B-Diffusers", "0fad780a534b6463e45facd96134c9f345acfa5b")
-VIST = ("HJGO/VIST3A", "a914eeacaed8787c5387c60085d40eccabd5959e")
-ANYSPLAT = ("lhjiang/anysplat", "d2e8c343672646041ad4ea518184968f94362f01")
-IRIS = ("speridlabs/iris-3b", "adc05b909fb05d4276d26aae5a52b36406b2ef26")
-QWEN = ("Qwen/Qwen3-VL-4B-Instruct", "ebb281ec70b05090aa6165b016eac8ec08e71b17")
-TRIPO = ("VAST-AI/TripoSplat", "56a96e603204ec410c4da60c13ea4fa09a2169a9")
-IDOL = ("Comfy-Org/Idol", "e907d8dca6c465735eaf4ce9b3a3c2c6401d5705")
+SANA_REPO = "Efficient-Large-Model/Sana_Sprint_1.6B_1024px_diffusers"
+SANA_REVISION = "19683c58b7ea290e55cedd8950ae1d86ada7ef96"
+MATTE_REPO = "ZhengPeng7/BiRefNet"
+MATTE_REVISION = "e2bf8e4460fc8fa32bba5ea4d94b3233d367b0e4"
+ZERO_REPO = "sudo-ai/zero123plus-v1.2"
+ZERO_REVISION = "2da07e89919e1a130c9b5add1584c70c7aa065fd"
+PIPE_REPO = "sudo-ai/zero123plus-pipeline"
+PIPE_REVISION = "983e66d28a3637ddd8e3e2fd8165cdff32230872"
+PIPE_SHA256 = "d33babc5d138b832294da9e18496c52d0ea7006b47464d4e5b1bd60cd7e37acd"
+ZIP_REPO = "cvg/ZipSplat"
+ZIP_REVISION = "73ab63f048fcc15ee54ada4ef9cdd79b925611a8"
+ZIP_WEIGHT_REPO = "veichta/zipsplat"
+ZIP_WEIGHT_REVISION = "35733db63a77d6b2b88389a5979383a3403abd84"
+ZIP_WEIGHT_FILE = "zipsplat-da3g-504.tar"
+ZIP_WEIGHT_SHA256 = "85d28887dbaee3f2116cf464ab0a15053a40b2f88bff69aa09e7b0f6fda46fd4"
+ZERO_COMPONENTS = {
+    "text_encoder/model.safetensors": "bc1827c465450322616f06dea41596eac7d493f4e95904dcb51f0fc745c4e13f",
+    "unet/diffusion_pytorch_model.safetensors": "481a8c8d268810095c6bc85ea71b44a0bb9a5ea6457d6c8792275f43989442a3",
+    "vae/diffusion_pytorch_model.safetensors": "3e4c08995484ee61270175e9e7a072b66a6e4eeb5f0c266667fe1f45b90daf9a",
+    "vision_encoder/model.safetensors": "ae616c24393dd1854372b0639e5541666f7521cbe219669255e865cb7f89466a",
+}
+WEIGHTS = {
+    SANA_REPO: SANA_REVISION, MATTE_REPO: MATTE_REVISION, ZERO_REPO: ZERO_REVISION,
+    PIPE_REPO: PIPE_REVISION, ZIP_REPO: ZIP_REVISION, ZIP_WEIGHT_REPO: ZIP_WEIGHT_REVISION,
+}
+
+# The retained six-view trial with bounded DC and first-order SH refinement.
+GENERATION_SETTINGS = {
+    "image_steps": 4, "image_guidance": 4.5, "view_steps": 28, "view_guidance": 4.,
+    "refine_steps": 16, "appearance_steps": 18, "appearance_fit_dc": True,
+    "photography_prompt": "Isolated studio macro photograph, entire object sharp on smooth gray.",
+}
+MAX_GAUSSIANS = 600_000
+EXPORT_SETTINGS = {
+    "foreground": "connected", "foreground_matte": True, "minimum_opacity_logit": -5.4,
+    "max_gaussians": MAX_GAUSSIANS, "max_sh_degree": 3, "maximum_relative_sigma": .072,
+}
 
 
-def snapshot_path(hub, pin):
-    repo, revision = pin
-    return hub / f"models--{repo.replace('/', '--')}" / "snapshots" / revision
+def sha256(path):
+    with path.open("rb") as stream:
+        return file_digest(stream, "sha256").hexdigest()
 
 
-def snapshot(hub, pin):
-    path = snapshot_path(hub, pin)
-    if not path.is_dir():
-        raise FileNotFoundError(f"Install the pinned {pin[0]} weights at {path}")
-    return path
+def load_cached_extension():
+    if path := os.environ.get("BOKEHFORGE_GSPLAT_EXTENSION"):
+        import gsplat
 
-
-def hub_default():
-    return Path(os.getenv("HF_HUB_CACHE") or os.getenv("HUGGINGFACE_HUB_CACHE")
-                or Path(os.getenv("HF_HOME") or Path.home() / ".cache/huggingface") / "hub").expanduser()
+        spec = importlib.util.spec_from_file_location("gsplat_cuda", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        gsplat.csrc = module
 
 
 class ModelRuntime:
@@ -41,55 +66,37 @@ class ModelRuntime:
         config_path = store / "runtime.json"
         config = json.loads(config_path.read_text(encoding="utf-8")) if config_path.is_file() else {}
         root = Path(archive or config.get("archive") or store / "models").expanduser().resolve()
-        self.base = root / "macro-splats/dependencies"
-        self.follow = root / "macro-splat-followup/dependencies"
-        self.python = Path(python or config.get("python") or self.base / "model-env/bin/python").expanduser()
-        self.base_hub = Path(config.get("base_hub", self.base / "hf")).expanduser()
-        self.follow_hub = Path(config.get("followup_hub", self.follow / "hf")).expanduser()
-        self.qwen_hub = Path(config.get("qwen_hub", hub_default())).expanduser()
-        cached_extension = self.base / "cuda-extensions/gsplat_cuda/gsplat_cuda.so"
-        if cached_extension.is_file():
-            extension = str(cached_extension)
-        else:
-            extension = None
-        self.extension = config.get("gsplat_extension", extension)
+        base = root / "macro-splats/dependencies"
+        follow = root / "macro-splat-followup/dependencies"
+        self.store = store
+        self.photo = follow / "MaterialSplat"
+        self.views = follow / "Zero123Plus"
+        self.python = Path(python or config.get("python") or base / "model-env/bin/python").expanduser()
+        cached_extension = base / "cuda-extensions/gsplat_cuda/gsplat_cuda.so"
+        self.extension = config.get("gsplat_extension", cached_extension if cached_extension.is_file() else None)
 
-    def files(self, method, *, iris=False):
-        base, follow = self.base_hub, self.follow_hub
-        wan22 = snapshot_path(base, WAN22)
-        if method == "flashworld":
-            return [self.base / "FlashWorld/models", snapshot_path(base, FLASH) / "model.ckpt",
-                    wan22 / "vae", wan22 / "text_encoder"]
-        if method == "trellis":
-            return [self.base / "TRELLIS/trellis", snapshot_path(base, TEXT) / "pipeline.json",
-                    snapshot_path(base, TRELLIS_DECODER) / "ckpts/slat_dec_gs_swin8_B_64l8gs32_fp16.safetensors",
-                    snapshot_path(base, CLIP) / "model.safetensors"]
-        if method == "vist3a":
-            return [self.follow / "VIST3A/third_party_model/anysplat", wan22 / "text_encoder",
-                    snapshot_path(follow, ANYSPLAT), snapshot_path(follow, WAN21) / "transformer",
-                    snapshot_path(follow, VIST) / "anysplat_stitched.pth"]
-        paths = [self.follow / "TripoSplat/triposplat.py", snapshot_path(follow, TRIPO) / "vae/flux2-vae.safetensors",
-                 snapshot_path(follow, TRIPO) / "clip_vision/dino_v3_vit_h.safetensors",
-                 snapshot_path(follow, TRIPO) / "background_removal/birefnet.safetensors"]
-        weights, name, decoder = ((IDOL, "idol", "idol_decoder_fp16.safetensors") if method == "idol" else
-                                  (TRIPO, "triposplat", "triposplat_vae_decoder_fp16.safetensors"))
-        paths += [snapshot_path(follow, weights) / f"diffusion_models/{name}_fp16.safetensors",
-                  snapshot_path(follow, weights) / "vae" / decoder]
-        if iris:
-            paths += [self.follow / "iris-3b/src", snapshot_path(follow, IRIS) / "turbo",
-                      snapshot_path(self.qwen_hub, QWEN)]
-        return paths
-
-    def missing(self, method, *, iris=False):
-        return [str(path) for path in (self.python, *self.files(method, iris=iris)) if not path.exists()]
+    def missing(self):
+        photo = (
+            "sana/model_index.json", "sana/text_encoder/model-00001-of-00002.safetensors",
+            "sana/text_encoder/model-00002-of-00002.safetensors", "sana/transformer/diffusion_pytorch_model.safetensors",
+            "sana/vae/diffusion_pytorch_model.safetensors", "matte/model.safetensors", "subject-parser/venv/bin/python",
+            "python-deps/kornia", "python-deps/kornia_rs",
+        )
+        views = ("pipeline.py", "weights/model_index.json", "ZipSplat/zipsplat", ZIP_WEIGHT_FILE,
+                 *(f"weights/{name}" for name in ZERO_COMPONENTS))
+        files = (self.python, *(self.photo / name for name in photo), *(self.views / name for name in views))
+        return [str(path) for path in files if not path.exists()]
 
     def job_settings(self):
-        return {key: str(getattr(self, key)) for key in ("base", "follow", "base_hub", "follow_hub", "qwen_hub")}
+        return {"photo": str(self.photo), "views": str(self.views)}
 
     def environment(self):
-        env = {**os.environ, "HF_HUB_OFFLINE": "1", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1"}
+        env = {
+            **os.environ, "HF_HUB_OFFLINE": "1", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1",
+            "PYTHONHASHSEED": "0", "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1",
+            "PYTHONPATH": str(self.photo / "python-deps"), "HF_MODULES_CACHE": str(self.store / "hf-modules"),
+        }
         env.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
-        env.setdefault("OMP_NUM_THREADS", "8")
         env.setdefault("MAX_JOBS", "3")
         env["PATH"] = str(self.python.parent) + os.pathsep + env.get("PATH", "")
         if self.extension:

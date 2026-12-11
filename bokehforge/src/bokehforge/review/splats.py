@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
-from secrets import token_hex
+from secrets import randbits, token_hex
 import signal
 import subprocess
 from tempfile import TemporaryDirectory
@@ -14,14 +14,15 @@ from threading import RLock, Thread
 
 from filelock import FileLock, Timeout
 
-from .splat_library import SplatLibrary, file_revision, ply_count, read_object
-from .splat_methods import DEFAULT_METHOD, METHODS, input_path, seed_at, validate_batch
+from .splat_library import SplatLibrary, file_revision, read_object
+from .splat_models.prompt import EXAMPLE_PROMPTS, export_asset, prompt_request
 from .splat_models.runtime import ModelRuntime
 from .splat_render import SplatViews
 
 
 WORKER = Path(__file__).with_name("splat_models") / "worker.py"
 ACTIVE = {"queued", "running", "stopping"}
+JOB_STATUSES = ACTIVE | {"completed", "failed", "cancelled", "interrupted"}
 
 
 def atomic_json(path, value):
@@ -34,7 +35,6 @@ class Splats:
     def __init__(self, args, events):
         self.events = events
         self.store = Path(getattr(args, "splat_store", None) or args.root / ".bokehforge/splats").expanduser().resolve()
-        self.inputs = Path(getattr(args, "splat_inputs", None) or self.store / "inputs").expanduser().resolve()
         self.device_lock = args.root / ".bokehforge/splat-generation.lock"
         self.runtime = ModelRuntime(self.store, getattr(args, "splat_model_archive", None),
                                     getattr(args, "splat_model_python", None))
@@ -59,10 +59,12 @@ class Splats:
     def _restore(self):
         for path in sorted((self.store / "jobs").glob("*.json")):
             job = read_object(path)
-            method = job.get("method")
-            if job.get("id") != path.stem or not isinstance(method, str) or method not in METHODS:
+            status = job.get("status")
+            if (job.get("id") != path.stem or not isinstance(job.get("created"), str)
+                    or not isinstance(job.get("label"), str) or type(job.get("count")) is not int
+                    or not isinstance(status, str) or status not in JOB_STATUSES):
                 continue
-            if job["status"] in ACTIVE:
+            if status in ACTIVE:
                 finished = sum(1 for _ in (self.store / "generated" / job["id"]).glob("[0-9]*/source.ply"))
                 job.update(status="interrupted", completed=finished, stage="Stackroom closed during this batch")
             self.jobs[job["id"]] = job
@@ -78,21 +80,8 @@ class Splats:
             "jobs": [self._public(job) for job in sorted(self.jobs.values(), key=lambda job: job["created"], reverse=True)],
         })
 
-    def methods(self):
-        result = {}
-        for key, method in METHODS.items():
-            missing = self.runtime.missing(key)
-            iris_missing = self.runtime.missing(key, iris=True) if key in {"triposplat", "idol"} else []
-            result[key] = {**method, "missing": missing, "iris_missing": iris_missing}
-        inputs = sorted(self.inputs.iterdir()) if self.inputs.is_dir() else []
-        choices = {"image": [], "mesh": [], "trajectory": []}
-        kinds = {".png": "image", ".jpg": "image", ".jpeg": "image", ".webp": "image", ".glb": "mesh", ".json": "trajectory"}
-        for path in inputs:
-            if not path.resolve().is_relative_to(self.inputs):
-                continue
-            if path.is_file() and path.suffix.lower() in kinds:
-                choices[kinds[path.suffix.lower()]].append(path.name)
-        return {"default": DEFAULT_METHOD, "methods": result, "inputs": str(self.inputs), "choices": choices}
+    def generation(self):
+        return {"examples": EXAMPLE_PROMPTS, "missing": self.runtime.missing()}
 
     def assets(self):
         with self.lock:
@@ -143,17 +132,16 @@ class Splats:
         return self.assets()
 
     def start(self, form):
-        batch = validate_batch(form)
-        method = batch["method"]
-        missing = self.runtime.missing(method, iris=method in {"triposplat", "idol"} and not batch["settings"]["image"])
+        subject = prompt_request(form)
+        missing = self.runtime.missing()
         if missing:
             raise ValueError(f"Install the pinned model runtime or checkpoint. Missing {missing[0]}")
-        self._resolve_paths(batch, seed_at(batch, 0))
         with self.lock:
             if self.closed:
                 raise ValueError("Stackroom is closing")
             job_id = token_hex(12)
-            job = {**batch, "id": job_id, "status": "queued", "completed": 0,
+            job = {**subject, "id": job_id, "seed": randbits(32), "method": "Text-to-splat",
+                   "status": "queued", "completed": 0, "count": 1,
                    "created": datetime.now(timezone.utc).isoformat(), "stage": "Waiting for the generator"}
             (self.store / "jobs").mkdir(parents=True, exist_ok=True)
             self._save(job)
@@ -174,13 +162,6 @@ class Splats:
             self._save(job)
         finally:
             self._publish()
-
-    def _resolve_paths(self, job, seed):
-        settings = dict(job["settings"])
-        for key, spec in METHODS[job["method"]]["fields"].items():
-            if spec["kind"] == "path" and settings[key]:
-                settings[key] = str(input_path(self.inputs, key, settings[key], seed))
-        return settings
 
     def _run(self):
         while True:
@@ -216,32 +197,22 @@ class Splats:
         log = self.store / "jobs" / f"{job['id']}.log"
         try:
             with FileLock(self.device_lock, timeout=0), log.open("a", encoding="utf-8", buffering=1) as stream:
-                for index in range(job["count"]):
-                    with self.lock:
-                        if job["status"] != "running":
-                            return
-                        self._state(job, stage=f"Preparing asset {index + 1} of {job['count']}")
-                    self._generate(job, index, destination, stream)
-                with self.lock:
-                    if job["status"] == "running":
-                        self._state(job, status="completed", stage="Batch completed")
+                self._generate(job, destination, stream)
         except Timeout as exc:
             raise RuntimeError("Another Stackroom server is generating splats in this workspace") from exc
 
-    def _generate(self, job, index, destination, log):
-        seed = seed_at(job, index)
-        method = job["method"]
-        label = job["label"] if job["count"] == 1 else f"{job['label']} · {index + 1}"
-        log.write(f"\nAsset {index + 1} / {job['count']} · {method} · seed {seed}\n")
+    def _generate(self, job, destination, log):
+        log.write(f"Text-to-splat · seed {job['seed']}\n")
         with TemporaryDirectory(prefix=".building-", dir=destination) as staging:
             output = Path(staging)
             request = output / "request.json"
-            recipe = {"method": method, "seed": seed, "label": label, "prompt": job["prompt"],
-                      "settings": self._resolve_paths(job, seed), "requested_settings": job["settings"]}
-            atomic_json(request, {"job": recipe, "runtime": self.runtime.job_settings()})
+            atomic_json(request, {"job": {
+                "prompt": job["prompt"], "seed": job["seed"], "model_paths": self.runtime.job_settings(),
+            }})
             with self.lock:
                 if job["status"] != "running":
                     return
+                self._state(job, stage="Preparing generation")
                 process = subprocess.Popen(
                     [str(self.runtime.python), str(WORKER), str(request)], cwd=output, stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
@@ -269,16 +240,18 @@ class Splats:
                     return
                 if code:
                     raise RuntimeError(last_line or f"Generator exited with code {code}")
-                ply_count(output / "source.ply")
-                if not (output / "generation.json").is_file():
-                    raise RuntimeError("The generator exited without a receipt")
+                self._state(job, stage="Calibrating the splat")
+            export_asset(output, job)
+            with self.lock:
+                if job["status"] != "running":
+                    return
                 request.unlink()
-                finished = destination / f"{index + 1:08d}"
+                finished = destination / "00000001"
                 output.replace(finished)
                 asset_id = self.library.add_generated(finished / "source.ply")
                 self.serial += 1
                 self.last_asset = asset_id
-                self._state(job, completed=index + 1, last_asset=asset_id, stage="Asset saved")
+                self._state(job, status="completed", completed=1, last_asset=asset_id, stage="Asset saved")
 
     def cancel(self, job_id):
         with self.lock:
