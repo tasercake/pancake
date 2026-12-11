@@ -1050,6 +1050,77 @@ test("the packaged worker qualifies software WebGPU, reports provenance, and exp
     assert.equal(sources.weight, "parfait-normalized-u16");
 });
 
+test("aligned Parfait paints previews with a reserved WebGPU binding and rejects invalid dispatches", { timeout: 40_000 }, async (t) => {
+    const { evaluate } = await openBrowser(t, undefined, softwareWebGpu, "/fixtures/focus-far.png", {
+        respond(path, response, data, contentType) {
+            if (!path.endsWith("/worker.js")) return false;
+            response.writeHead(200, { "Content-Type": contentType }).end(`
+                const requestDevice = GPUAdapter.prototype.requestDevice;
+                GPUAdapter.prototype.requestDevice = async function (descriptor) {
+                    const device = await requestDevice.call(this, {
+                        ...descriptor, requiredLimits: { ...descriptor.requiredLimits, maxStorageBuffersPerShaderStage: 8 },
+                    });
+                    // Model WebKit versions that dispatch uncapturederror without the handler attribute.
+                    Object.defineProperty(device, "onuncapturederror", { set() {} });
+                    return device;
+                };
+                const createLayout = GPUDevice.prototype.createBindGroupLayout;
+                const forceError = new URL(location.href).searchParams.has("validation");
+                GPUDevice.prototype.createBindGroupLayout = function (descriptor) {
+                    const entries = descriptor.entries;
+                    const storage = entries.filter(entry => ["storage", "read-only-storage"].includes(entry.buffer?.type));
+                    if (forceError && storage.length >= 6) {
+                        return createLayout.call(this, { ...descriptor, entries: [...entries, storage[0]] });
+                    }
+                    if (storage.length !== this.limits.maxStorageBuffersPerShaderStage) {
+                        return createLayout.call(this, descriptor);
+                    }
+                    // Reserve one binding for the backend, as CubeCL's hardware budget does.
+                    const reserved = { ...storage[0], binding: Math.max(...entries.map(entry => entry.binding)) + 1 };
+                    return createLayout.call(this, { ...descriptor, entries: [...entries, reserved] });
+                };
+            ` + data.toString("utf8"));
+            return true;
+        },
+    });
+    const [previews, rejected] = await evaluate(`
+        (async () => {
+            const files = await Promise.all(["focus-far.png", "focus-near.png"].map(async name =>
+                new File([await (await fetch("/fixtures/" + name)).blob()], name)));
+            const colored = ({ bytes }) => bytes.some((value, index) => index % 4 !== 3 && value > 0);
+            async function run(script) {
+                const worker = new Worker(runtimeAsset(script), { type: "module" });
+                try {
+                    return await new Promise((resolve, reject) => {
+                        let live = false;
+                        worker.onmessage = ({ data }) => {
+                            if (data.type === "ready") {
+                                worker.postMessage({ type: "preview-viewport", viewport: [192, 128] });
+                                worker.postMessage({ type: "stack", id: 1, settings: { method: "parfait", alignment: "auto" }, files });
+                            } else if (data.type === "live-preview") {
+                                live ||= colored(data);
+                                worker.postMessage({ type: "live-preview-received", id: 1 });
+                            } else if (data.type === "result") {
+                                resolve({ live, finished: colored(data), inspection: data.geometry.inspectionBytes > 0 });
+                            } else if (data.type === "stack-error") {
+                                resolve({ error: data.message });
+                            } else if (data.type === "unavailable") {
+                                reject(new Error(data.message));
+                            }
+                        };
+                        worker.onerror = ({ message }) => reject(new Error(message));
+                    });
+                } finally {
+                    worker.terminate();
+                }
+            }
+            return [await run("worker.js"), await run("worker.js?validation")];
+        })()
+    `);
+    assert.match(rejected.error ?? JSON.stringify(rejected), /WebGPU rejected the stack/);
+    assert.deepEqual(previews, { live: true, finished: true, inspection: true });
+});
+
 test("the Slint workspace imports, stacks, and exports on a hardware WebGPU adapter", { timeout: 120_000 }, async (t) => {
     const { profile, tools, page, evaluate, failures } = await openBrowser(t,
         "window.showOpenFilePicker = undefined; window.showSaveFilePicker = undefined;");

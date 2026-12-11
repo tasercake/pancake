@@ -4,7 +4,7 @@ use cubecl::{prelude::*, std::tensor::TensorHandle};
 
 use super::super::buffers::covered;
 use filter::context_coefficients;
-use kernel::{composite, measure_weights, smooth_corrections, smooth_weights};
+use kernel::{composite, measure_weights, resolve_weights, smooth_corrections, smooth_weights};
 
 use super::{FocusState, ImageShape, Submission, elementwise, reflect, upload};
 
@@ -189,7 +189,7 @@ impl Context {
         // Reuse the contextual plane for the per-pixel correction after its vote is read.
         measure_weights::launch(
             client,
-            groups.clone(),
+            groups,
             dim,
             frame.clone().into_arg(),
             state.weights.clone().into_arg(),
@@ -203,17 +203,58 @@ impl Context {
             local_radius,
         );
         Self::smooth_log_votes(state, shape, frame, coverage);
+        Self::blend(state, shape, frame, coverage, submission);
+    }
+
+    /// Complete the vertical vote and blend the frame into the running result.
+    fn blend(
+        state: &FocusState,
+        shape: ImageShape,
+        frame: &TensorHandle,
+        coverage: Option<&TensorHandle>,
+        submission: Submission,
+    ) {
+        let client = &state.client;
+        let (groups, dim) = elementwise(client, shape.area);
+        let coverage_arg = || coverage.map(|mask| mask.clone().binding().into_buffer_arg());
         let sources = state
             .inspection
             .as_ref()
             .map(|inspect| inspect.records.clone().binding().into_buffer_arg());
+        // The fused kernel with both optional planes needs eight storage bindings,
+        // including CubeCL's metadata. Leave a slot for the WebGPU backend on
+        // minimum-limit devices by resolving the weights into existing scratch.
+        let (weights, corrections) = if coverage.is_some()
+            && sources.is_some()
+            && (cfg!(target_family = "wasm") || client.properties().hardware.max_bindings < 8)
+        {
+            resolve_weights::launch(
+                client,
+                groups.clone(),
+                dim,
+                frame.clone().into_arg(),
+                state.weights.clone().into_arg(),
+                state.luma.clone().into_arg(),
+                state.energy.clone().into_arg(),
+                coverage_arg().into(),
+                shape.width,
+                shape.height,
+                shape.height > WEIGHT_RADIUS,
+            );
+            (&state.energy, None)
+        } else {
+            (
+                &state.weights,
+                Some(state.luma.clone().binding().into_buffer_arg()),
+            )
+        };
         composite::launch(
             client,
             groups,
             dim,
             frame.clone().into_arg(),
-            state.weights.clone().into_arg(),
-            state.luma.clone().into_arg(),
+            weights.clone().into_arg(),
+            corrections.into(),
             state.scores.clone().into_arg(),
             state.image.clone().into_arg(),
             coverage_arg().into(),
@@ -823,7 +864,7 @@ mod kernel {
         }
         output[pixel] = if covered(&coverage, pixel) {
             mean_correction(
-                corrections,
+                corrections.as_slice(),
                 &coverage,
                 pixel,
                 width,
@@ -838,7 +879,7 @@ mod kernel {
     /// Apply a spatial taper to the slow confidence changes from diffuse blur.
     #[cube(expand_only)]
     fn mean_correction(
-        corrections: &Tensor<f32>,
+        corrections: &[f32],
         coverage: &ComptimeOption<Box<[u32]>>,
         pixel: usize,
         width: usize,
@@ -949,12 +990,62 @@ mod kernel {
         center + sum / total
     }
 
+    /// Resolve the vertical vote and diffuse correction in their usual order.
+    #[cube(expand_only)]
+    fn resolved_weight(
+        source: &Tensor<f32>,
+        logs: &Tensor<f32>,
+        corrections: &[f32],
+        coverage: &ComptimeOption<Box<[u32]>>,
+        pixel: usize,
+        width: usize,
+        height: usize,
+        #[comptime] single_reflection: bool,
+    ) -> f32 {
+        let direction = comptime!((false, single_reflection));
+        let base = guided_sum(source, logs, coverage, pixel, width, height, direction);
+        let correction = mean_correction(corrections, coverage, pixel, width, height, direction);
+        f32::exp(f32::max(f32::ln(f32::MIN_POSITIVE), base + correction))
+    }
+
+    /// Materialize the final vote when composition has a smaller binding budget.
+    #[cube(launch, expand_only)]
+    pub(super) fn resolve_weights(
+        source: &Tensor<f32>,
+        logs: &Tensor<f32>,
+        corrections: &Tensor<f32>,
+        weights: &mut Tensor<f32>,
+        coverage: ComptimeOption<Box<[u32]>>,
+        width: usize,
+        height: usize,
+        #[comptime] single_reflection: bool,
+    ) {
+        let pixel = ABSOLUTE_POS;
+        if pixel >= weights.len() {
+            terminate!();
+        }
+        weights[pixel] = if covered(&coverage, pixel) {
+            resolved_weight(
+                source,
+                logs,
+                corrections.as_slice(),
+                &coverage,
+                pixel,
+                width,
+                height,
+                single_reflection,
+            )
+        } else {
+            0.0_f32
+        };
+    }
+
     /// Maintain a convex RGB mean with a fallback that favors smooth source regions.
     #[cube(launch, expand_only)]
     pub(super) fn composite(
         source: &Tensor<f32>,
-        logs: &Tensor<f32>,
-        corrections: &Tensor<f32>,
+        votes: &Tensor<f32>,
+        corrections: ComptimeOption<Box<[f32]>>,
         totals: &mut Tensor<f32>,
         output: &mut Tensor<f32>,
         coverage: ComptimeOption<Box<[u32]>>,
@@ -968,16 +1059,25 @@ mod kernel {
         #[comptime] single_reflection: bool,
     ) {
         let pixel = ABSOLUTE_POS;
-        if pixel >= logs.len() {
+        if pixel >= votes.len() {
             terminate!();
         }
         let supported = covered(&coverage, pixel);
         let weight = if supported {
-            let direction = comptime!((false, single_reflection));
-            let base = guided_sum(source, logs, &coverage, pixel, width, height, direction);
-            let correction =
-                mean_correction(corrections, &coverage, pixel, width, height, direction);
-            f32::exp(f32::max(f32::ln(f32::MIN_POSITIVE), base + correction))
+            #[comptime]
+            match corrections {
+                ComptimeOption::Some(corrections) => resolved_weight(
+                    source,
+                    votes,
+                    &corrections,
+                    &coverage,
+                    pixel,
+                    width,
+                    height,
+                    single_reflection,
+                ),
+                ComptimeOption::None => votes[pixel],
+            }
         } else {
             0.0_f32
         };
@@ -985,7 +1085,7 @@ mod kernel {
         #[comptime]
         if let ComptimeOption::Some(mut records) = sources {
             if record_source {
-                let best = pixel + logs.len();
+                let best = pixel + votes.len();
                 let mut replaces = true;
                 if first == 0 {
                     replaces = weight > f32::reinterpret(records[best]);
@@ -997,7 +1097,7 @@ mod kernel {
             }
             if capture_weights {
                 if record_source {
-                    records[2 * logs.len() + pixel] = u32::reinterpret(weight);
+                    records[2 * votes.len() + pixel] = u32::reinterpret(weight);
                 } else {
                     records[pixel] = u32::reinterpret(weight);
                 }
