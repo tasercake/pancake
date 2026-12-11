@@ -23,7 +23,7 @@ The pilot compared Stackroom's original six-view ZipSplat output, a surface carv
 | Snail shell | 35 | 35 | 44 | 45 | 21 | 63 | 57 | 68 |
 | Frayed rope | 16 | 20 | 22 | 43 | 27 | 18 | 15 | 42 |
 | Amethyst | 59 | 48 | 53 | 54 | 44 | 49 | 37 | 71 |
-| **Minimum** | **16** | 15 | 11 | 18 | 8 | 18 | 14 | 34 |
+| **Minimum** | 16 | 15 | 11 | 18 | 8 | 18 | 14 | **34** |
 
 The beetle lost leg structure and its cuticle smeared at macro scale. The rope's conditioning image already depicted a compact knot-like form. The beetle and rope define the baseline score under [the asset rubric](../../../bokehforge/docs/research/synth-asset-grading.md).
 
@@ -40,3 +40,5 @@ Replacing SANA Sprint with FLUX.2 klein kept the same octree decoder and photo f
 Applying the decoder’s prescribed coordinate rotation to the Gaussian positions, orientations and source camera improved the morel to 54. The feather scored 14 and the rope 15. The lower minimum rejected this change.
 
 Adding a locally generated specimen description ahead of the SANA photograph raised the minimum to 34. The watch movement scored 34 and the steel nut scored 37. The generator uses the Qwen3 text encoder from the pinned FLUX.2 klein checkpoint for captioning, followed by the same image-to-octree reconstruction and directional appearance fit. Stackroom adopted this generator.
+
+The first-click integration check started from an empty splat store with the pinned weights available in the local download cache. Stackroom installed the Python environment, reported CUDA compilation progress, and completed the queued thimble prompt. The standalone export contained 262,059 degree-two Gaussians. The BokehForge suite passed 369 tests with eight platform-specific skips.
