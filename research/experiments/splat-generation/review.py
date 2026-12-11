@@ -31,6 +31,7 @@ from bokehforge.review.websocket import accept_websocket
 
 
 ROOT = Path(__file__).resolve().parents[3]
+MACRO_REFERENCES = json.loads(Path(__file__).with_name("macro-grading-photos.json").read_text(encoding="utf-8"))
 STATIC = Path(splat_render.__file__).with_name("static")
 ORBIT = (
     ("oblique", 0, 38), ("adjacent", 12, 38), ("side", 90, 8),
@@ -71,7 +72,7 @@ def diagnostic_reference(receipt):
         return DIAGNOSTIC_REFERENCES["beetle"]
     if isinstance(prompt, str) and "watch movement" in prompt.casefold():
         return DIAGNOSTIC_REFERENCES["watch"]
-    return None
+    return MACRO_REFERENCES.get(prompt) if isinstance(prompt, str) else None
 
 
 def read_reference(reference):
@@ -84,7 +85,7 @@ def read_reference(reference):
             return content
     request = Request(reference["download"], headers={"User-Agent": "BokehForge/0.1 (diagnostic splat references)"})
     with urlopen(request, timeout=5) as response:
-        content = response.read(5 * 1024 * 1024)
+        content = response.read(8 * 1024 * 1024)
     if sha256(content).hexdigest() != expected:
         raise ValueError("Diagnostic photograph does not match its pinned revision.")
     cache.mkdir(parents=True, exist_ok=True)

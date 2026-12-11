@@ -51,8 +51,11 @@ uv run --project bokehforge --frozen python research/experiments/splat-generatio
 Each numbered directory contains one standalone `source.ply`, its receipt,
 and the calibrated review cameras. The runner stops on a generation failure.
 For a blind review, give one fresh reviewer the rubric and the ten PLY paths in
-numeric order. Keep trial names out of the paths. Supply diagnostic photographs
-only to the reviewer. The minimum of the ten valid scores is the trial score.
+numeric order. Keep trial names out of the paths. The grading helper includes
+a pinned diagnostic photograph and a native-pixel photographic crop for each
+fixed prompt. It caches the photographs in the grading data directory. The
+generator has no dependency on the photographs. The minimum of the ten valid
+scores is the trial score.
 If the reviewer returns `-1`, obtain the missing evidence and submit the same
 PLY again. An incomplete measurement cannot replace the installed generator.
 
