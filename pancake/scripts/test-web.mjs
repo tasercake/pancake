@@ -1393,6 +1393,7 @@ test("the browser's empty viewer offers every sample with a cover and opens orde
         if (control("project.tab.2") || control("frames.count")?.textContent === "2 frames") {
             throw new Error("A failed download changed the project.");
         }
+        await until(() => control("sample.open.fern")?.matches(":enabled"));
         control("sample.open.fern").focus();
     })()`);
     await pressKey(page, "Enter", "Enter", 13);
@@ -1545,6 +1546,7 @@ test("Results confirm and undo restoring settings and confirm deletion from the 
 
 test("A project opened without local pixels can restore and undo a past stack", { timeout: 45_000 }, async (t) => {
     const { evaluate, page, failures } = await openBrowser(t, workerFixture + `
+        window.showOpenFilePicker = undefined;
         const frames = ["focus-near.png", "focus-far.png"].map(path => ({path, included: true}));
         const file = new File([JSON.stringify({
             format: "pancake-stack-project/1",

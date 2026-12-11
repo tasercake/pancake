@@ -5742,7 +5742,7 @@ export component Workspace inherits Window {
                 clicked => { root.source-import-status = ""; }
             }
         }
-        if root.show-source-strip && !root.running: HorizontalLayout {
+        if root.show-source-strip && !root.running && root.frames.length >= 2: HorizontalLayout {
             height: 30px;
             padding-left: 8px;
             alignment: start;
