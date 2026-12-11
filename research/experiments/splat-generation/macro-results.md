@@ -29,6 +29,7 @@ The pilot compared Stackroom's original six-view ZipSplat output, a surface carv
 | Contrastive Z-Image conditioning | 20 | 67 | 44 | 38 | 25 | 33 | 74 | 65 | 36 | 20 | 41 |
 | Intact octree and six-view material fit | 14 | 56 | 49 | 36 | 23 | 19 | 34 | 46 | 46 | 14 | 41 |
 | Four-draw octree integration | 26 | 40 | 26 | 35 | 43 | 31 | 46 | 31 | 55 | 37 | 60 |
+| Fractional coverage and traced surface curves | 28 | 49 | 28 | 42 | 51 | 42 | 46 | 39 | 56 | 51 | 63 |
 
 The beetle lost leg structure and its cuticle smeared at macro scale. The rope's conditioning image already depicted a compact knot-like form. The beetle and rope define the baseline score under [the asset rubric](../../../bokehforge/docs/research/synth-asset-grading.md).
 
@@ -59,3 +60,5 @@ A local language model described the requested specimen and a visually confusabl
 Six internally generated views of base color, metalness and roughness drove a degree-three appearance fit. Preserving disconnected geometry kept 457,198 of the watch’s 457,619 Gaussians and restored its rim. The watch scored 49. The feather scored 19 and the rope scored 14, rejecting the trial.
 
 Four samples from the same learned shape latent produced about 1.05 million Gaussians per subject. Narrower footprints preserved their integrated optical thickness. The watch scored 26, the feather and nut scored 31 each, and every case scored below the installed generator. The trial was rejected.
+
+The generator estimated the background of the synthetic studio photograph, fitted foreground color and opacity at partially covered pixels, and lifted continuous image ridges into tapered 3D curves. The rope rose from 42 to 51 and the feather from 39 to 42. The watch movement fell from 34 to 28, setting the minimum and rejecting the trial.
