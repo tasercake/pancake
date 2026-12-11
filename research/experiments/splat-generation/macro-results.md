@@ -11,19 +11,19 @@ uv run --project bokehforge --frozen python research/experiments/splat-generatio
 
 The pilot compared Stackroom's original six-view ZipSplat output, a surface carved from the generated silhouettes with visibility-weighted color, and a differentiable degree-two color fit on the learned geometry. On the beetle, the carved surface lost fine appendages and had large color patches. The degree-two fit reduced the six-view interior color objective from 0.00273 to 0.00254. Pilot outputs were excluded from the measured baseline.
 
-| Fixed case | Degree-two baseline | Split and refine | Photo registration | Image-to-octree | Ray-traced surface | FLUX image-to-octree |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Jewel beetle | 16 | 18 | 19 | 54 | 50 | 49 |
-| Watch movement | 24 | 15 | 18 | 21 | 23 | 62 |
-| Raspberry | 34 | 30 | 32 | 37 | 33 | 48 |
-| Glass marble | 27 | 21 | 24 | 50 | 8 | 38 |
-| Down feather | 36 | 38 | 39 | 44 | 19 | 19 |
-| Morel mushroom | 22 | 31 | 11 | 29 | 16 | 42 |
-| Steel nut | 27 | 18 | 12 | 18 | 29 | 68 |
-| Snail shell | 35 | 35 | 44 | 45 | 21 | 63 |
-| Frayed rope | 16 | 20 | 22 | 43 | 27 | 18 |
-| Amethyst | 59 | 48 | 53 | 54 | 44 | 49 |
-| **Minimum** | **16** | 15 | 11 | 18 | 8 | 18 |
+| Fixed case | Degree-two baseline | Split and refine | Photo registration | Image-to-octree | Ray-traced surface | FLUX image-to-octree | Decoder frame |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Jewel beetle | 16 | 18 | 19 | 54 | 50 | 49 | 35 |
+| Watch movement | 24 | 15 | 18 | 21 | 23 | 62 | 21 |
+| Raspberry | 34 | 30 | 32 | 37 | 33 | 48 | 41 |
+| Glass marble | 27 | 21 | 24 | 50 | 8 | 38 | 38 |
+| Down feather | 36 | 38 | 39 | 44 | 19 | 19 | 14 |
+| Morel mushroom | 22 | 31 | 11 | 29 | 16 | 42 | 54 |
+| Steel nut | 27 | 18 | 12 | 18 | 29 | 68 | 62 |
+| Snail shell | 35 | 35 | 44 | 45 | 21 | 63 | 57 |
+| Frayed rope | 16 | 20 | 22 | 43 | 27 | 18 | 15 |
+| Amethyst | 59 | 48 | 53 | 54 | 44 | 49 | 37 |
+| **Minimum** | **16** | 15 | 11 | 18 | 8 | 18 | 14 |
 
 The beetle lost leg structure and its cuticle smeared at macro scale. The rope's conditioning image already depicted a compact knot-like form. The beetle and rope define the baseline score under [the asset rubric](../../../bokehforge/docs/research/synth-asset-grading.md).
 
@@ -36,3 +36,5 @@ The image-to-octree trial used TripoSplat to predict 262,144 Gaussians directly 
 The mesh trial inferred shape and material voxels with TRELLIS.2 at 512 resolution, sampled 393,216 surface Gaussians and projected ray-traced studio lighting into SH3. The steel nut improved to 29. The glass marble scored 8, bringing the minimum below the installed generator.
 
 Replacing SANA Sprint with FLUX.2 klein kept the same octree decoder and photo fit. The nut improved from 18 to 68 and the watch from 21 to 62. The frayed rope scored 18 and the feather 19. The batch tied the installed minimum.
+
+Applying the decoder’s prescribed coordinate rotation to the Gaussian positions, orientations and source camera improved the morel to 54. The feather scored 14 and the rope 15. The lower minimum rejected this change.
