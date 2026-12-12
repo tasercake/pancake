@@ -320,8 +320,10 @@ steps during grading.
   data root. If present, skip construction and validation. Otherwise
   [the builder](../../../research/experiments/splat-generation/build_blind_pool.py)
   verifies the [frozen manifest](synth-blind-pool-manifest.json), downloads
-  missing originals, applies saved lossless BiRefNet masks and verifies
-  the PNGs before publishing. To prepare the pool ahead of time if absent,
+  missing originals and checks their digests. It computes each foreground
+  mask locally with BiRefNet, applies it in memory and verifies the resulting
+  PNG. It publishes the pool only after all 100 photos are ready. No mask
+  archive is needed. To prepare the pool ahead of time if absent,
   run `research/experiments/splat-generation/build_blind_pool.py` from the
   repository root.
 - **Sampling.** The pool contains 100 photographs of subjects up to about
@@ -330,9 +332,10 @@ steps during grading.
   prompt, seed, tags and filename. It adds spiral view 010, shuffles all ten
   and assigns A–J. The assignment persists by candidate and pool version.
 - **Common treatment.** Both sources use sRGB and the same pinned BiRefNet
-  model, with live segmentation for the render. Masks map back to original
-  pixels. The longer silhouette dimension fills about 90% of a square.
-  Already tight framing is preserved by padding the shorter side. Original
+  model. Photos are segmented once during pool construction. Candidate
+  renders are segmented when first added to the lineup cache. Masks map
+  back to original pixels. The longer silhouette dimension fills about 90%
+  of a square. Preserve tight framing by padding the shorter side. Original
   pixels and soft alpha are resampled together over neutral gray and saved
   as 768 × 768 RGB PNGs without source metadata. The selector directory
   contains ten independent copies with identical encoding, file size,

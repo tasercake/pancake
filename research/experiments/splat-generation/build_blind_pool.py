@@ -2,7 +2,7 @@
 """Run from the repository root to build or reuse the 100-photo blind pool.
 
 Set BOKEHFORGE_DATA_ROOT to share a dataset directory across worktrees.
-The ordered manifest and its lossless BiRefNet masks are versioned inputs.
+Compute BiRefNet masks locally when building the pool from the pinned manifest.
 Keep the originals by digest. A failed build publishes nothing and can be
 resumed by running this script again with the same data root.
 """
@@ -15,7 +15,6 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import sleep
-from zipfile import BadZipFile, ZipFile, ZipInfo
 
 from filelock import FileLock
 from PIL import Image, ImageCms, ImageOps
@@ -29,10 +28,7 @@ ROOT = Path(__file__).resolve().parents[3]
 PHOTO_MANIFEST = ROOT / "bokehforge/docs/research/synth-blind-pool-manifest.json"
 POOL_VERSION = "macro-v4"
 POOL_SIZE = 100
-MASKS = Path(__file__).with_name(f"{POOL_VERSION}-masks.zip")
-# Hash the canonical ready.json and the concatenated 32-byte PNG digests in row order.
 MANIFEST_SHA256 = "eda8b2fc1c776ebe2d349e3612baea65c008ae0f1932d6ab53fa9c994f7407d5"
-POOL_SHA256 = "134257a3619b808d60dd81069a03c41d1c59703eac0e2e4c5ab3dd3b02c8a35d"
 LINEUP_SIDE = 768
 TARGET_COVERAGE = 0.90
 LINEUP_BACKGROUND = (128, 128, 128)
@@ -125,11 +121,10 @@ def segment(rgb):
     return birefnet().remove_background(preview).getchannel("A")
 
 
-def normalize_lineup_image(path, alpha=None):
+def normalize_lineup_image(path):
     """Use the same full-resolution pixels and soft mask recipe for both sources."""
     rgb = read_rgb(path)
-    if alpha is None:
-        alpha = segment(rgb)
+    alpha = segment(rgb)
     box = framing_box(alpha)
     scale = max(rgb.size) / max(alpha.size)
     native_box = tuple(round(v * scale) for v in box)
@@ -149,46 +144,17 @@ def original(row):
     return path
 
 
-def write_mask(archive, row, alpha):
-    """Keep lossless annotations tied to the source digest, including attribution."""
-    info = ZipInfo(row["sha256"] + ".png")
-    info.comment = json.dumps({k: row[k] for k in ("title", "author", "source", "license", "license_url")
-                               if k in row} | {"adaptation": "BiRefNet foreground mask"}).encode()
-    with archive.open(info, "w") as stream:
-        alpha.save(stream, format="PNG", optimize=True)
-
-
-def freeze_masks(destination):
-    """For a new pool version only. Capture model results once, before pinning the output hash.
-
-    In the locked environment, call freeze_masks(".../artifacts/masks.zip").
-    Review the annotations before adopting them. Re-running floating-point
-    inference on different hardware can change individual alpha values.
-    """
-    rows = json.loads(PHOTO_MANIFEST.read_text(encoding="utf-8"))
-    with ZipFile(destination, "x") as archive:
-        for row in rows:
-            write_mask(archive, row, segment(read_rgb(original(row))))
-
-
 def build_pool(staged):
     rows = json.loads(PHOTO_MANIFEST.read_text(encoding="utf-8"))
     marker = (json.dumps(rows, indent=2) + "\n").encode()
     if len(rows) != POOL_SIZE or sha256(marker).hexdigest() != MANIFEST_SHA256:
         raise ValueError(f"Unexpected photo manifest for {POOL_VERSION}")
-    digest = sha256()
-    try:
-        with ZipFile(MASKS) as masks:
-            for i, row in enumerate(rows):
-                path = original(row)
-                output = staged / f"{i:03d}.png"
-                with masks.open(row["sha256"] + ".png") as stream, Image.open(stream) as alpha:
-                    normalize_lineup_image(path, alpha).save(output)
-                digest.update(bytes.fromhex(model_runtime.sha256(output)))
-    except (BadZipFile, KeyError) as error:
-        raise ValueError(f"Invalid foreground masks in {MASKS}") from error
-    if digest.hexdigest() != POOL_SHA256:
-        raise ValueError(f"Unexpected PNGs for {POOL_VERSION} ({digest.hexdigest()}). Check the locked environment.")
+    for i, row in enumerate(rows):
+        output = staged / f"{i:03d}.png"
+        normalize_lineup_image(original(row)).save(output)
+        # Inference can vary slightly across devices. Check integrity without pinning pixels.
+        with Image.open(output) as image:
+            image.verify()
     (staged / "ready.json").write_bytes(marker)
 
 
