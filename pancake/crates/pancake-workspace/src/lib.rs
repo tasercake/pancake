@@ -7,6 +7,7 @@ use std::error::Error;
 pub mod branding;
 pub mod contract;
 pub mod delivery;
+pub mod gallery;
 pub mod live;
 pub mod presentation;
 pub mod projects;

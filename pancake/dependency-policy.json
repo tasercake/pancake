@@ -398,6 +398,11 @@
           "requirement": "^2.4"
         },
         {
+          "name": "rusqlite",
+          "version": "0.44.0",
+          "requirement": "^2.6.0"
+        },
+        {
           "name": "rustc_apfloat",
           "version": "0.2.3+llvm-462a31f5a5ab",
           "requirement": "^2.6.0"

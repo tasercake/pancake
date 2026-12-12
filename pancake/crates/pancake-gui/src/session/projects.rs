@@ -410,45 +410,17 @@ pub(super) fn open_folder(
     Ok(())
 }
 
-/// Open the built-in synthetic bracket without asking the user to find its originals.
+/// Install a complete downloaded bracket in catalog order.
 /// # Errors
-/// Returns a fixture write error or unavailable project tab.
-pub(super) fn open_demo(session: &mut Session, window: &ComponentInstance) -> UiResult {
-    let folder = session
-        .projects
-        .profile
-        .join("examples")
-        .join("sample-focus-stack");
-    fs::create_dir_all(&folder)?;
-    let fixtures: [(&str, &[u8]); 2] = [
-        (
-            "focus-near.png",
-            include_bytes!("../../../../../assets/quickstart/focus-near.png"),
-        ),
-        (
-            "focus-far.png",
-            include_bytes!("../../../../../assets/quickstart/focus-far.png"),
-        ),
-    ];
-    let mut originals = Vec::new();
-    for (name, bytes) in fixtures {
-        let path = folder.join(name);
-        write_document(&path, bytes, true)?;
-        originals.push(path);
-    }
-    let recipe = Recipe::new(
-        originals,
-        JobSettings {
-            alignment: pancake::config::AlignmentMode::Off,
-            auto_crop: false,
-            ..JobSettings::default()
-        },
-    );
-    let _opened = open_many(
-        session,
-        window,
-        vec![Project::new("Sample focus stack", recipe)],
-    )?;
+/// Returns a tab or recipe error.
+pub(super) fn sample(
+    session: &mut Session,
+    window: &ComponentInstance,
+    title: String,
+    paths: Vec<PathBuf>,
+) -> UiResult {
+    let recipe = Recipe::new(paths, JobSettings::default());
+    let _opened = open_many(session, window, vec![Project::new(title, recipe)])?;
     Ok(())
 }
 
@@ -467,7 +439,9 @@ pub(super) fn open_file(
         .iter()
         .find(|tab| tab.location.as_deref() == Some(path))
     {
-        return select(session, window, tab.id);
+        select(session, window, tab.id)?;
+        super::gallery::remember_project(session, window, path);
+        return Ok(());
     }
     let standalone_edit = retouch_file(path)?;
     let mut project = if standalone_edit {
@@ -500,6 +474,7 @@ pub(super) fn open_file(
     if standalone_edit {
         open_edit_file(session, window, Some(path), None)?;
     }
+    super::gallery::remember_project(session, window, path);
     Ok(())
 }
 
@@ -1155,6 +1130,10 @@ pub(super) fn retain(session: &mut Session, result: StackResult) -> UiResult<usi
         .ok_or("The saved render was not recorded.")?;
     stored.backing = Some(key);
     let index = session.results.len();
+    if let Some(source) = result.sources().first() {
+        let sidecar = stack.snapshot().1.with_extension("png");
+        let _updated = session.history.rendered(source, &sidecar);
+    }
     session.results.push(Retained {
         name: stored.name.clone(),
         stack,
@@ -1386,7 +1365,8 @@ pub(super) fn save(session: &mut Session, window: &ComponentInstance, path: &Pat
     let physical = pancake::result_export::validate_destination(&path, &originals)?;
     let replace = tab.location.as_ref() == Some(&physical) && !retouch_file(&physical)?;
     write_document(&physical, &tab.document.encode()?, replace)?;
-    session.projects.batch.locate(tab.id, physical)?;
+    session.projects.batch.locate(tab.id, physical.clone())?;
+    super::gallery::remember_project(session, window, &physical);
     session.projects.persist(window)?;
     view::text(window, "stack-status", "Project saved · originals linked")?;
     if session.pending.is_some() {

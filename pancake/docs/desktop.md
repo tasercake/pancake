@@ -10,7 +10,24 @@
 4. Click **1:1** to check fine detail and **Fit** to see the whole image.
 5. Open **Export** for the finished result. Confirm its filename and destination and export a **16-bit TIFF** for editing. Choose **JPEG** for a smaller file to share.
 
-Choose **Try sample photos** in an empty desktop workspace to try the two bundled photos. Select **Start stack** to make the example result.
+## Open a recent project or sample
+
+In an empty tab, the top half of the first tile opens files and the bottom
+half opens a folder. Scroll through recent folders and saved projects, newest
+first. Each thumbnail shows the latest available stack or a source photo.
+Select a folder to import its current photos or a project to resume its saved
+settings and results. **File → Recent folders → Clear recent history** removes
+both kinds of shortcut and leaves your files alone.
+
+Sample stacks come last. Look for the sparkle in the corner. Hover over
+a card or focus it with Tab to see **Sample**. Press Enter or click to
+download the photos in capture order, then choose **Start stack**.
+You can also choose **File → Open samples…** from a working tab.
+
+Pancake fetches the catalog and sample covers online. Only the selected
+sample’s originals are downloaded. Desktop keeps them in the local app
+profile so you can reopen a saved sample project. Local files and projects
+remain available when the catalog is offline.
 
 ## Work on several brackets
 

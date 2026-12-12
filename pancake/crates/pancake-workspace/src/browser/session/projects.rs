@@ -891,13 +891,21 @@ pub(super) fn save(session: &mut Session, window: &ComponentInstance, desktop: b
         format!("{stem}.pancake")
     };
     let id = session.projects.active()?;
+    let render = project
+        .variants
+        .len()
+        .checked_sub(1)
+        .and_then(|index| session.projects.images.get(&(id, index)).copied());
     window.set_property("host-busy", true.into())?;
     if !desktop {
         session.projects.saving = Some((id, project));
     }
     if let Err(error) = send(
         &session.host,
-        &json!({ "type": "save-project", "name": name, "state": serialized }),
+        &json!({
+            "type": "save-project", "name": name, "state": serialized,
+            "source": session.sources.first().map(|source| source.id), "render": render,
+        }),
     ) {
         window.set_property("host-busy", false.into())?;
         session.projects.saving = None;

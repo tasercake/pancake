@@ -1,108 +1,260 @@
-//! Desktop folder history scoped to one application profile.
+//! Profile-local history. Only the File menu and visible gallery rows live in memory.
 
 use std::fs::{self, File};
-use std::io::{self, ErrorKind, Read, Write};
+use std::io::{self, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
-/// Limit unsupported profile contents before allocating for JSON parsing.
-const MAX_BYTES: usize = 65_536;
-/// Store history separately from preferences so concurrent updates are independent.
-const HISTORY: &str = "recent-folders.json";
+use rusqlite::{Connection, params};
 
-/// Ordered, canonical source directories in the active profile.
+/// Limit unsupported legacy profiles before allocating for JSON parsing.
+const MAX_BYTES: usize = 65_536;
+/// The pre-gallery File menu store, migrated once.
+const HISTORY: &str = "recent-folders.json";
+/// Database shared by windows using this profile.
+const DATABASE: &str = "recent.sqlite";
+
+/// A destination and its two possible preview sources.
+#[derive(Debug)]
+pub(super) struct Visit {
+    /// Stable until the next visit to this path.
+    pub id: i64,
+    /// Canonical folder or workfile.
+    pub path: PathBuf,
+    /// Whether to open the workfile instead of importing a directory.
+    pub project: bool,
+    /// First known source.
+    pub source: Option<PathBuf>,
+    /// Thumbnail sidecar of the most recent result.
+    pub result: Option<PathBuf>,
+}
+
+/// Read paths without following links or touching potentially offline originals.
+/// # Errors
+/// Returns a malformed database row.
+fn visit(row: &rusqlite::Row<'_>) -> rusqlite::Result<Visit> {
+    Ok(Visit {
+        id: row.get(0)?,
+        path: PathBuf::from(row.get::<_, String>(1)?),
+        project: row.get(2)?,
+        source: row.get::<_, Option<String>>(3)?.map(PathBuf::from),
+        result: row.get::<_, Option<String>>(4)?.map(PathBuf::from),
+    })
+}
+
+/// Profile history and bounded recent folder menu.
 #[derive(Debug)]
 pub struct RecentFolders {
-    /// Profile directory resolved by the application's preference store.
+    /// Application storage directory.
     profile: PathBuf,
-    /// Most recently opened folder first.
+    /// Ordered, transactional history index.
+    db: Connection,
+    /// Compact menu, newest folder first.
     entries: Vec<PathBuf>,
 }
 
 impl RecentFolders {
-    /// Load a committed folder history or start empty.
-    ///
+    /// Migrate existing history transactionally and load only the menu.
     /// # Errors
-    ///
-    /// Returns profile read or validation errors. Does not alter the profile.
+    /// Returns invalid legacy data or profile storage errors.
     pub fn open(profile: &Path) -> io::Result<Self> {
-        Ok(Self {
-            profile: profile.to_path_buf(),
-            entries: read(profile)?,
-        })
+        fs::create_dir_all(profile)?;
+        let mut db = Connection::open(profile.join(DATABASE)).map_err(io::Error::other)?;
+        let tx = db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(io::Error::other)?;
+        if !tx.table_exists(None, "visits").map_err(io::Error::other)? {
+            let paths = read(profile)?;
+            tx.execute_batch(
+                "CREATE TABLE visits(
+                id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT UNIQUE NOT NULL,
+                project INTEGER NOT NULL, source TEXT, result TEXT);
+                CREATE INDEX folder_menu ON visits(project,id);",
+            )
+            .map_err(io::Error::other)?;
+            for path in paths.iter().rev() {
+                let _added = tx
+                    .execute(
+                        "INSERT INTO visits(path,project) VALUES(?1,0)",
+                        [path.to_string_lossy()],
+                    )
+                    .map_err(io::Error::other)?;
+            }
+        }
+        tx.commit().map_err(io::Error::other)?;
+        let mut history = Self {
+            profile: profile.to_owned(),
+            db,
+            entries: Vec::new(),
+        };
+        history.refresh()?;
+        Ok(history)
     }
 
-    /// Current folders in most-recent-first order.
+    /// Most recent folders for the File menu only.
     #[must_use]
     pub fn entries(&self) -> &[PathBuf] {
         &self.entries
     }
 
-    /// Current profile for recognizing previous exports in a reopened folder.
+    /// Profile for recognizing previous exports.
     pub(super) fn profile(&self) -> &Path {
         &self.profile
     }
 
-    /// Remember a directory that supplied successfully opened source images.
-    ///
+    /// Total scroll extent, independent of the menu limit.
     /// # Errors
-    ///
-    /// Returns inaccessible-folder or profile-write errors. A failed write
-    /// preserves the instance's prior history.
-    pub fn remember(&mut self, folder: &Path) -> io::Result<()> {
-        let limit = crate::contract::load()
+    /// Returns an inaccessible or unrepresentable database count.
+    pub(super) fn count(&self) -> io::Result<i32> {
+        self.db
+            .query_row("SELECT count(*) FROM visits", [], |row| row.get(0))
+            .map_err(io::Error::other)
+    }
+
+    /// Fetch just one viewport, newest first.
+    /// # Errors
+    /// Returns invalid database rows.
+    pub(super) fn page(&self, start: usize, count: usize) -> io::Result<Vec<Visit>> {
+        let mut query = self.db.prepare(
+            "SELECT id,path,project,source,result FROM visits ORDER BY id DESC LIMIT ?1 OFFSET ?2"
+        ).map_err(io::Error::other)?;
+        query
+            .query_map(
+                params![
+                    i64::try_from(count).map_err(io::Error::other)?,
+                    i64::try_from(start).map_err(io::Error::other)?
+                ],
+                visit,
+            )
             .map_err(io::Error::other)?
-            .history_limit;
-        let canonical = folder.canonicalize()?;
-        if !canonical.is_dir() {
+            .collect::<Result<_, _>>()
+            .map_err(io::Error::other)
+    }
+
+    /// Resolve an identity, never a potentially stale ordinal.
+    /// # Errors
+    /// Returns a missing or expired history item.
+    pub(super) fn lookup(&self, id: i64) -> io::Result<Visit> {
+        self.db
+            .query_row(
+                "SELECT id,path,project,source,result FROM visits WHERE id=?1",
+                [id],
+                visit,
+            )
+            .map_err(io::Error::other)
+    }
+
+    /// Remember a directory that supplied successfully opened source images.
+    /// # Errors
+    /// Returns inaccessible-folder or profile-write errors.
+    pub fn remember(&mut self, folder: &Path) -> io::Result<()> {
+        self.folder(folder, None)
+    }
+
+    /// Reuse the source already chosen during import without walking the folder again.
+    /// # Errors
+    /// Returns inaccessible-folder or profile-write errors.
+    pub(super) fn folder(&mut self, folder: &Path, source: Option<&Path>) -> io::Result<()> {
+        let path = folder.canonicalize()?;
+        if !path.is_dir() {
             return Err(io::Error::new(
                 ErrorKind::NotADirectory,
                 "Recent folders must be directories.",
             ));
         }
-        self.update(|entries| {
-            std::iter::once(canonical.clone())
-                .chain(entries.into_iter().filter(|entry| entry != &canonical))
-                .take(limit)
-                .collect()
-        })
+        self.record(&path, false, source, None)
     }
 
-    /// Persist an empty history for this profile.
-    ///
+    /// Record a confirmed workfile open or save.
     /// # Errors
-    ///
-    /// Returns profile-write errors without changing in-memory history.
+    /// Returns a missing file or profile-write failure.
+    pub(super) fn project(
+        &mut self,
+        path: &Path,
+        source: Option<&Path>,
+        result: Option<&Path>,
+    ) -> io::Result<()> {
+        self.record(&path.canonicalize()?, true, source, result)
+    }
+
+    /// A new row ID moves the entry to the front without renumbering other rows.
+    /// # Errors
+    /// Returns a database or path encoding failure.
+    fn record(
+        &mut self,
+        path: &Path,
+        project: bool,
+        source: Option<&Path>,
+        result: Option<&Path>,
+    ) -> io::Result<()> {
+        let path = path
+            .to_str()
+            .ok_or_else(|| io::Error::new(ErrorKind::InvalidData, "Invalid history path."))?;
+        let statement = "INSERT OR REPLACE INTO visits(path,project,source,result)
+            VALUES(?1,?2,?3,CASE WHEN ?2 THEN ?4 ELSE (SELECT result FROM visits WHERE path=?1) END)";
+        let _added = self
+            .db
+            .execute(
+                statement,
+                params![
+                    path,
+                    project,
+                    source.and_then(Path::to_str),
+                    result.and_then(Path::to_str)
+                ],
+            )
+            .map_err(io::Error::other)?;
+        self.refresh()
+    }
+
+    /// Update thumbnails without changing recency or adding unvisited folders.
+    /// # Errors
+    /// Returns a failed index update.
+    pub(super) fn rendered(&self, source: &Path, result: &Path) -> io::Result<()> {
+        let _changed = self
+            .db
+            .execute(
+                "UPDATE visits SET result=?1 WHERE path=?2 AND project=0",
+                params![result.to_str(), source.parent().and_then(Path::to_str)],
+            )
+            .map_err(io::Error::other)?;
+        Ok(())
+    }
+
+    /// Clear both kinds of visit without touching the actual photos or projects.
+    /// # Errors
+    /// Returns profile-write errors without changing the menu on failure.
     pub fn clear(&mut self) -> io::Result<()> {
-        self.update(|_| Vec::new())
+        let tx = self.db.transaction().map_err(io::Error::other)?;
+        let _removed = tx
+            .execute("DELETE FROM visits", [])
+            .map_err(io::Error::other)?;
+        if let Err(error) = fs::remove_file(self.profile.join(HISTORY))
+            && error.kind() != ErrorKind::NotFound
+        {
+            return Err(error);
+        }
+        tx.commit().map_err(io::Error::other)?;
+        self.entries.clear();
+        Ok(())
     }
 
-    /// Serialize read-modify-write between windows sharing this profile.
-    ///
+    /// Query the menu after each committed visit.
     /// # Errors
-    ///
-    /// Returns profile access, serialization, or persistence errors.
-    fn update(&mut self, change: impl FnOnce(Vec<PathBuf>) -> Vec<PathBuf>) -> io::Result<()> {
-        fs::create_dir_all(&self.profile)?;
-        let lock = File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(self.profile.join("recent-folders.lock"))?;
-        lock.lock()?;
-        let next = change(read(&self.profile)?);
-        let bytes = serde_json::to_vec(&next)?;
-        if bytes.len() > MAX_BYTES {
-            return Err(io::Error::new(
-                ErrorKind::InvalidData,
-                "Recent folders exceed 64 KiB.",
-            ));
-        }
-        let mut pending = tempfile::NamedTempFile::new_in(&self.profile)?;
-        pending.write_all(&bytes)?;
-        pending.as_file().sync_all()?;
-        let _published = pending.persist(self.profile.join(HISTORY))?;
-        self.entries = next;
+    /// Returns an invalid contract or inaccessible database.
+    fn refresh(&mut self) -> io::Result<()> {
+        let limit = crate::contract::load()
+            .map_err(io::Error::other)?
+            .history_limit;
+        self.entries = self
+            .db
+            .prepare("SELECT path FROM visits WHERE project=0 ORDER BY id DESC LIMIT ?1")
+            .map_err(io::Error::other)?
+            .query_map([i64::try_from(limit).map_err(io::Error::other)?], |row| {
+                row.get::<_, String>(0).map(PathBuf::from)
+            })
+            .map_err(io::Error::other)?
+            .collect::<Result<_, _>>()
+            .map_err(io::Error::other)?;
         Ok(())
     }
 }
@@ -194,13 +346,13 @@ mod tests {
         fs::create_dir(&second)?;
         let mut history = RecentFolders::open(&profile)?;
         history.remember(&first)?;
-        fs::remove_file(profile.join("recent-folders.json"))?;
-        fs::remove_file(profile.join("recent-folders.lock"))?;
-        fs::remove_dir(&profile)?;
-        fs::write(&profile, b"blocked")?;
+        history
+            .db
+            .execute_batch("PRAGMA query_only=ON")
+            .map_err(io::Error::other)?;
         check(
             history.remember(&second).is_err(),
-            "a plain file has no configuration directory",
+            "read-only storage must reject new visits",
         )?;
         check(
             history.clear().is_err(),
@@ -238,6 +390,50 @@ mod tests {
             )?;
         }
         Ok(())
+    }
+
+    /// Menu limits must never evict gallery entries or separate projects from folders.
+    /// # Errors
+    /// Returns a failed history write, migration or ordering check.
+    #[test]
+    fn gallery_migrates_and_pages_mixed_visits() -> io::Result<()> {
+        let sandbox = tempfile::tempdir()?;
+        let profile = sandbox.path();
+        let old = profile.canonicalize()?;
+        fs::write(profile.join(HISTORY), serde_json::to_vec(&[&old])?)?;
+        let mut history = RecentFolders::open(profile)?;
+        for i in 0_u32..32 {
+            let folder = profile.join(format!("folder-{i}"));
+            fs::create_dir(&folder)?;
+            history.remember(&folder)?;
+        }
+        let project = profile.join("photo.pancake");
+        fs::write(&project, [])?;
+        history.project(&project, None, None)?;
+        history.remember(&old)?;
+        let mut history = RecentFolders::open(profile)?;
+        check(
+            history.count()? == 34_i32,
+            "all unique destinations survive",
+        )?;
+        let page = history.page(0, 2)?;
+        check(
+            page.len() == 2
+                && page
+                    .first()
+                    .is_some_and(|entry| !entry.project && entry.path == old)
+                && page
+                    .last()
+                    .is_some_and(|entry| entry.project && entry.path == project),
+            "mixed MRU order",
+        )?;
+        check(history.page(33, 3)?.len() == 1, "partial final page")?;
+        history.clear()?;
+        check(!profile.join(HISTORY).exists(), "legacy history cleared")?;
+        check(
+            RecentFolders::open(profile)?.count()? == 0,
+            "cleared visits stay cleared",
+        )
     }
 
     /// Adding many folders keeps the newest bounded list.
@@ -278,7 +474,7 @@ mod tests {
         let mut history = RecentFolders::open(&profile)?;
         history.remember(&first)?;
         let expected = [first.canonicalize()?];
-        let committed = fs::read(profile.join(HISTORY))?;
+        let committed = history.count()?;
 
         for (candidate, expected_error) in [
             (image, io::ErrorKind::NotADirectory),
@@ -297,7 +493,7 @@ mod tests {
                 "invalid folder changed the active MRU",
             )?;
             check(
-                fs::read(profile.join(HISTORY))? == committed
+                history.count()? == committed
                     && RecentFolders::open(&profile)?.entries() == expected,
                 "invalid folder changed the committed MRU",
             )?;

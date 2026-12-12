@@ -245,6 +245,7 @@ export async function open(startup) {
                     if (current.artifact.kind === "project" && current.document !== undefined) {
                         const saved = typeof current.destination.getFile === "function"
                             ? await current.destination.getFile().catch(() => null) : null;
+                        void files.rememberProject(current.destination);
                         if (saved) editorDestinations.set(current.document, { handle: current.destination, file: saved });
                     }
                     await files.rememberExport(blob);
@@ -331,11 +332,11 @@ export async function open(startup) {
             link.remove();
         }
 
-        async function chooseRetouchFile(command) {
+        async function chooseRetouchFile(command, recent) {
             try {
                 const accept = command.operation === "open" ? ".pancake,.json"
                     : command.operation === "import-mask" ? ".png" : originalAccept;
-                const handles = command.operation === "open" && typeof window.showOpenFilePicker === "function"
+                const handles = recent ? [recent] : command.operation === "open" && typeof window.showOpenFilePicker === "function"
                     ? await window.showOpenFilePicker({ id: "pancake-projects", types: [
                         { accept: { "application/octet-stream": [".pancake", ".json"] } },
                     ] })
@@ -353,7 +354,8 @@ export async function open(startup) {
                             selectedEditorHandle = null;
                         } else {
                             if (file.size > 32 * 1024 * 1024) throw new Error("The project metadata is too large.");
-                            receive({ type: "stack-project-file", state: await availableRenders(await file.text()) });
+                            const state = await availableRenders(await file.text());
+                            if (receive({ type: "stack-project-file", state })) void files.rememberProject(handle, JSON.parse(state));
                         }
                     } else if (Array.isArray(file)) {
                         for (const original of file) files.protectRetouchSource(original);
@@ -364,6 +366,7 @@ export async function open(startup) {
                     }
                 } else retouchStatus(command, "File selection cancelled.");
             } catch (error) {
+                if (recent) throw error;
                 if (error?.name === "AbortError") retouchStatus(command, "File selection cancelled.");
                 else retouchStatus(command, diagnostic(error), "retouch-error");
             }
@@ -404,7 +407,7 @@ export async function open(startup) {
                 ? navigator.locks.request(sponsorKey, record) : record()).catch(() => {});
         }
 
-        async function saveStackProject({ name, state }) {
+        async function saveStackProject({ name, state, source, render }) {
             try {
                 const target = await files.chooseDestination({
                     name, mime: "application/octet-stream", suffixes: ["pancake"],
@@ -418,6 +421,7 @@ export async function open(startup) {
                         await stream.abort().catch(() => {});
                         throw error;
                     }
+                    void files.rememberProject(target, JSON.parse(state), source, render);
                     receive({ type: "stack-project-saved", confirmed: true, message: "Project saved · originals linked" });
                 } else {
                     if (downloadUrl) URL.revokeObjectURL(downloadUrl);
@@ -445,6 +449,10 @@ export async function open(startup) {
             }
             flushRetouchSamples();
             switch (command.type) {
+                case "recent-page": void files.recentPage(command); break;
+                case "open-history":
+                    void files.openHistory(command.recent, handle => chooseRetouchFile({ operation: "open" }, handle));
+                    break;
                 case "open-files": void files.openFiles(); break;
                 case "open-folder": void files.openFolder(command.recent); break;
                 case "open-brackets": void files.openFolder(null, "bracket-files"); break;
@@ -491,6 +499,7 @@ export async function open(startup) {
                     worker.postMessage(command);
                     break;
                 case "drop-results":
+                    files.dropCovers(command.ids);
                     for (const document of command.documents || []) {
                         openingProjects.delete(document);
                         editorDestinations.delete(document);
@@ -532,6 +541,7 @@ export async function open(startup) {
                 case "store-accent": localStorage.setItem("pancake-accent", command.value); break;
                 case "thumbnail":
                 case "preview":
+                    if (command.first) files.firstSource(command.file);
                     worker.postMessage({ ...command, file: files.file(command.file) });
                     break;
                 case "warm-previews":
@@ -541,6 +551,7 @@ export async function open(startup) {
                     });
                     break;
                 case "stack": {
+                    files.stacking(command);
                     const originals = command.files.map(files.optionalFile);
                     if (command.background && originals.some(file => !file)) {
                         queueMicrotask(() => receive({
@@ -586,7 +597,11 @@ export async function open(startup) {
             } else if (event.type === "operation-error") {
                 if (publication?.id === event.id) finish(publication, "failed", event.message);
             } else {
-                if (event.type === "retouch-state" && event.opening) openingProjects.delete(event.document);
+                if (event.type === "retouch-state" && event.opening) {
+                    void files.rememberProject(editorDestinations.get(event.document)?.handle);
+                    openingProjects.delete(event.document);
+                }
+                files.observePreview(event, bytes);
                 receive(event, bytes);
                 if (event.type === "version") startup.preparing("engine");
                 if (event.type === "ready") {

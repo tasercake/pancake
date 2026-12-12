@@ -1356,6 +1356,13 @@ test("the browser's empty viewer offers every sample with a cover and opens orde
 
     await evaluate(`(async () => {
         await until(() => ["fern", "moss", "broken"].every(id => control("sample.open." + id)));
+        const files = control("viewer.open_files").getBoundingClientRect();
+        const folder = control("viewer.open_folder").getBoundingClientRect();
+        const sample = control("sample.open.fern").getBoundingClientRect();
+        if (files.left !== folder.left || files.bottom > folder.top || folder.right >= sample.left
+            || Math.abs(files.height - folder.height) > 1 || files.height + folder.height < sample.height - 6) {
+            throw new Error("The two import actions should evenly fill the first gallery tile.");
+        }
         if (control("sample.picker") || control("sample.bundled")) {
             throw new Error("The empty viewer should show the online gallery directly.");
         }
@@ -1365,7 +1372,7 @@ test("the browser's empty viewer offers every sample with a cover and opens orde
         if (bounds.width < 140 || bounds.height < 100 || bounds.left < viewer.left || bounds.right > viewer.right) {
             throw new Error("Sample cards should fit inside the viewer with room for their photos.");
         }
-        if (!card.getAttribute("aria-description")?.includes("2 frames · 16 × 16")) {
+        if (!card.getAttribute("aria-description")?.includes("Sample · 2 frames · 16 × 16")) {
             throw new Error("Sample cards should describe their frame count and resolution.");
         }
         if (sampleRequests.some(path => path.includes("/frames/"))) throw new Error("A bracket downloaded before selection.");
@@ -1380,7 +1387,7 @@ test("the browser's empty viewer offers every sample with a cover and opens orde
     await page("Emulation.setDeviceMetricsOverride", { width: 350, height: 700, deviceScaleFactor: 1, mobile: true });
     await evaluate(`(async () => {
         await until(() => control("viewer").getBoundingClientRect().width === 350
-            && control("sample.next")?.matches(":enabled") && control("sample.open.moss"));
+            && control("sample.next")?.matches(":enabled") && control("sample.open.fern"));
         control("sample.next").focus();
     })()`);
     await pressKey(page, "Enter", "Enter", 13);
@@ -3706,6 +3713,95 @@ test("sponsor prompts count retained successes and honor an opt-out across reloa
         })()
     `);
     assert.equal(await evaluate('Boolean(control("sponsor.notice"))'), false);
+    assert.deepEqual(failures, []);
+});
+
+test("large gallery scrolls past the menu limit and back to the split tile", { timeout: 40_000 }, async t => {
+    const { evaluate, page, failures } = await openFixture(t, "window.showDirectoryPicker = async () => window.selectedFolder;");
+    await evaluate(`(async () => {
+        const root = await navigator.storage.getDirectory();
+        const db = await new Promise(resolve => {
+            indexedDB.open("pancake-files").onsuccess = event => resolve(event.target.result);
+        });
+        const entries = [];
+        for (let n = 0; n < 60; n++) {
+            const name = "Stack " + n;
+            const handle = await root.getDirectoryHandle(name, { create: true });
+            entries.push({ name, kind: "directory", handle });
+        }
+        const tx = db.transaction("visits", "readwrite");
+        for (const entry of entries) tx.objectStore("visits").add(entry);
+        await new Promise(resolve => tx.oncomplete = resolve);
+        db.close();
+        window.selectedFolder = await root.getDirectoryHandle("New", { create: true });
+        await selectedFolder.getFileHandle("first.png", { create: true });
+        await activate("viewer.open_folder");
+        await until(() => control("frames.count")?.textContent === "1 frame");
+        await activate("project.new");
+        await until(() => control("recent.open.61") && control("sample.next")?.matches(":enabled"));
+    })()`);
+    const [x, y] = await evaluate(`(() => {
+        const bounds = control("recent.open.61").getBoundingClientRect();
+        return [bounds.x + 10, bounds.y + 20];
+    })()`);
+    await page("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+    await page("Input.dispatchMouseEvent", { type: "mouseWheel", x, y, deltaX: 0, deltaY: 20000 });
+    await evaluate('until(() => control("recent.open.1") && !control("recent.open.61"))');
+    assert.equal(await evaluate('control("recent.open.1").getAttribute("aria-label")'), "Open Stack 0");
+    await page("Input.dispatchMouseEvent", { type: "mouseWheel", x, y, deltaX: 0, deltaY: -20000 });
+    await evaluate('until(() => control("viewer.open_files") && control("recent.open.61") && !control("recent.open.1"))');
+    assert.deepEqual(failures, []);
+});
+
+test("gallery reopens files and directories by handle in mixed recency order", { timeout: 40_000 }, async t => {
+    const { evaluate, page, failures } = await openFixture(t, `
+        window.showDirectoryPicker = async () => window.chosenFolder;
+        window.showSaveFilePicker = async () => window.chosenProject;
+    `);
+    await evaluate(`(async () => {
+        const root = await navigator.storage.getDirectory();
+        window.chosenFolder = await root.getDirectoryHandle("Brackets", { create: true });
+        window.chosenProject = await root.getFileHandle("Macro.pancake", { create: true });
+        for (const name of ["01.png", "02.png"]) {
+            const handle = await chosenFolder.getFileHandle(name, { create: true });
+            const stream = await handle.createWritable();
+            await stream.write(await pixels());
+            await stream.close();
+        }
+        await activate("viewer.open_folder");
+        await until(() => control("frames.count")?.textContent === "2 frames");
+        const id = await stack();
+        reply({ type: "result", id, ...await samplePixels(), geometry, backing: "test-render" });
+        await statusIs("Stack complete");
+        await activateFile("project.save");
+        await statusIs("Project saved · originals linked");
+        await activate("project.new");
+        window.recentCards = () => [...document.querySelectorAll('[data-slint-id^="recent.open."]')];
+        await until(() => recentCards().length === 2);
+        const db = await new Promise(resolve => {
+            indexedDB.open("pancake-files").onsuccess = event => resolve(event.target.result);
+        });
+        const rows = await new Promise(resolve => {
+            db.transaction("visits").objectStore("visits").getAll().onsuccess = event => resolve(event.target.result);
+        });
+        db.close();
+        if (rows.length !== 2 || !rows.every(({ cover }) => cover?.rendered &&
+            cover.width === 192 && cover.height === 128 && cover.pixels.length === 192 * 128 * 4)) {
+            throw new Error("Both the project and its source folder should show the completed stack.");
+        }
+    })()`);
+    assert.deepEqual(await evaluate(`recentCards().map(node => [
+        node.getAttribute("aria-label"), node.getAttribute("aria-description")
+    ])`), [["Open Macro.pancake", "Project"], ["Open Brackets", "Folder"]]);
+    await evaluate('recentCards()[1].focus()');
+    await pressKey(page, "Enter", "Enter", 13);
+    await evaluate(`(async () => {
+        await until(() => control("frames.count")?.textContent === "2 frames");
+        await activate("project.new");
+        await until(() => recentCards().length === 2 && recentCards()[0].getAttribute("aria-label") === "Open Brackets");
+        recentCards()[1].click();
+        await statusIs("Relink originals to continue this project.");
+    })()`);
     assert.deepEqual(failures, []);
 });
 

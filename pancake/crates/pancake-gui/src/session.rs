@@ -32,8 +32,10 @@ use super::wiggle::WiggleFrames;
 use super::{contract, desktop_menu, sponsor};
 
 mod delivery;
+mod gallery;
 mod projects;
 mod retouch;
+mod samples;
 
 /// Every published view property describes the same workspace state.
 type Action = fn(&mut Session, &ComponentInstance, &[Value]) -> UiResult;
@@ -61,6 +63,10 @@ struct Session {
     retouch: retouch::Jobs,
     /// Profile-local recently opened directories.
     history: RecentFolders,
+    /// Visible recent project thumbnails.
+    gallery: gallery::Decoder,
+    /// Online sample catalog and in-flight bracket.
+    samples: samples::Samples,
     /// Profile-local funding request and completion count.
     sponsor: sponsor::Prompt,
     /// Short display-only cache separate from computation and export data.
@@ -715,6 +721,8 @@ pub fn configure(
         projects,
         retouch: retouch::Jobs::new(window, profile)?,
         history: RecentFolders::open(profile)?,
+        gallery: gallery::Decoder::new(window, profile)?,
+        samples: samples::Samples::default(),
         sponsor: sponsor::Prompt::active(profile)?,
         previews,
         filmstrip: Filmstrip::new(window)?,
@@ -740,6 +748,7 @@ pub fn configure(
         remember_inputs(&mut session, window, paths)?;
     }
 
+    samples::retry(&mut session, window, &[])?;
     let session = Rc::new(RefCell::new(session));
     register_workspace_actions(window, &session)?;
     delivery::configure(window, &session)?;
@@ -786,7 +795,13 @@ fn register_workspace_actions(
         ("select-result", select_result),
         ("select-result-view", select_result_view),
         ("import-files", import_files),
-        ("open-demo", open_demo),
+        ("import-samples", samples::open),
+        ("load-sample", samples::load),
+        ("sample-ready", samples::ready),
+        ("retry-samples", samples::retry),
+        ("close-samples", samples::close),
+        ("open-history", gallery::open),
+        ("request-recents", gallery::request),
         ("import-folder", import_folder),
         ("remove-sources", remove_sources),
         ("remove-selected-sources", remove_selected_sources),
@@ -1089,13 +1104,6 @@ fn import_files(session: &mut Session, window: &ComponentInstance, _: &[Value]) 
     session.open_file_panel(window, Picker::Files, FileRequest::OpenFiles)
 }
 
-/// Install the bundled, already registered two-photo example in its own project.
-/// # Errors
-/// Returns a fixture write error or an unavailable project tab.
-fn open_demo(session: &mut Session, window: &ComponentInstance, _: &[Value]) -> UiResult {
-    projects::open_demo(session, window)
-}
-
 /// Open a native directory picker for source imports.
 ///
 /// # Errors
@@ -1120,7 +1128,9 @@ fn import_chosen_folder(
         return Err(imported.skipped.message(true).into());
     }
     projects::open_folder(session, window, folder, &imported.files)?;
-    session.history.remember(folder)?;
+    session
+        .history
+        .folder(folder, imported.files.first().map(PathBuf::as_path))?;
     render_recent(window, &session.history)?;
     view::text(
         window,
@@ -1681,6 +1691,7 @@ fn apply_transition(
 ///
 /// Returns a dynamic binding error.
 fn render_recent(window: &ComponentInstance, history: &RecentFolders) -> UiResult {
+    window.set_property("recent-count", history.count()?.into())?;
     let entries = history.entries();
     let names = entries
         .iter()

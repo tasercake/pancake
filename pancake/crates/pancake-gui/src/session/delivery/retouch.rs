@@ -277,7 +277,11 @@ pub(super) fn complete(
         text(window, "retouch-status", &message)?;
         text(window, "stack-status", &message)?;
     }
+    let project = project_checkpoint.map(|_| path.clone());
     receipts.insert(0, (artifact, path));
+    if let Some(path) = project {
+        super::super::gallery::remember_project(session, window, &path);
+    }
     refresh_receipts(session, window)?;
     window.set_property("delivery-revealable", true.into())?;
     if draft.continue_transition {
