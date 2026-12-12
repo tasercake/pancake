@@ -1861,7 +1861,8 @@ test("folder import skips a confirmed renamed output after a browser restart", {
     const originals = await frameNames();
     assert.deepEqual(originals.toSorted(), ["original1.png", "original2.png"]);
     await dropPath(copy);
-    await evaluate('until(() => control("frames.count")?.textContent === "3 frames")');
+    await evaluate(`until(() => control("frames.count")?.textContent === "3 frames"
+        && names('[data-slint-id^="frame."]').length === 3)`);
     assert.deepEqual(await frameNames(), [...originals, "renamed edit.tif"]);
     assert.deepEqual(failures, []);
 });
