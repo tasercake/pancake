@@ -4788,7 +4788,7 @@
       "parents": [
         {
           "name": "owned_ttf_parser",
-          "version": "0.25.1",
+          "version": "0.25.3",
           "requirement": "^0.25.1"
         }
       ],

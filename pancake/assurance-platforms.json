@@ -5,7 +5,7 @@
   "nightly": "nightly-2026-11-15",
   "scope": "Canonical Miri interprets OS-neutral first-party library tests. Application and codec IO and platform-specific desktop panels have separate native execution, coverage, and sanitizer gates. The source receipt includes embedded Slint UI and shared workspace settings, while the interpreter, JIT and first-party calls through GPU drivers execute in native lanes. Browser-only Rust and the Wasm bindings run in a separate browser lane. Shared async computation and native lifecycle paths remain in the native graph.",
   "reviewed_files": {
-    "Cargo.lock": "762ed76073466f950ecc61fb2ca640a98ceeb789d63dce4cbae9a9a70cba4cd6",
+    "Cargo.lock": "21c5de59b23e38cb6c35e3742376637f1c96b0c2864bf230f347c561991288d8",
     "Cargo.toml": "46cd33f099934e4a2abfd874480fb012efef7089fdafcf445f9f204faa3de369",
     "crates/pancake-cli/Cargo.toml": "99ae8f2ad880702303127fccead39058a18278a730f0ebf66948d290f2ab7453",
     "crates/pancake-cli/src/delivery.rs": "d8cd4274772fa1fdb7c74ebd5443c02969824e73e15747e39da2fef8fcf258a9",
