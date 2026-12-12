@@ -1,27 +1,34 @@
-"""Render an ordered batch of saved Gaussian PLYs for the Synth asset rubric."""
+#!/usr/bin/env -S uv run --project bokehforge --frozen python
+"""Build a full Synth grading packet for each Gaussian PLY and print the ordered JSON index."""
 
 import argparse
+from contextlib import contextmanager
 from errno import EEXIST, ENOTEMPTY
-from hashlib import sha256
+from fcntl import LOCK_EX, flock
+from fractions import Fraction
+from hashlib import file_digest, sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from io import BytesIO
 import json
 from math import atan, cos, radians, sin, tan
 import os
 from pathlib import Path
 from queue import Empty, Queue
-from secrets import token_urlsafe
+from secrets import SystemRandom, token_urlsafe
+from select import select
 import shutil
-from tempfile import NamedTemporaryFile, TemporaryDirectory, mkdtemp
+from tempfile import TemporaryDirectory, mkdtemp
 from threading import Thread
+from time import time
 from urllib.parse import parse_qs, urlsplit
-from urllib.request import Request, urlopen
 
+import cv2
 import numpy as np
-from PIL import Image, ImageDraw, ImageOps
+from PIL import Image, ImageDraw, ImageFont
 from scipy.spatial.transform import Rotation
 
-from bokehforge.data._config import data_root
+from build_blind_pool import (
+    LINEUP_SIDE, POOL_SIZE, POOL_VERSION, blind_root, ensure_pool, normalize_lineup_image,
+)
 from bokehforge.review import splat_render
 from bokehforge.review.splat_library import (
     PLY_SCALARS, file_revision, load_asset, ply_header, read_object, write_render_ply,
@@ -31,100 +38,29 @@ from bokehforge.review.websocket import accept_websocket
 
 
 ROOT = Path(__file__).resolve().parents[3]
-MACRO_REFERENCES = json.loads(Path(__file__).with_name("macro-grading-photos.json").read_text(encoding="utf-8"))
 STATIC = Path(splat_render.__file__).with_name("static")
-ORBIT = (
-    ("oblique", 0, 38), ("adjacent", 12, 38), ("side", 90, 8),
-    ("rear", 180, 12), ("opposite", 270, 10), ("low", 45, -20),
-    ("overhead", 0, 90), ("underside", 0, -90),
-)
-CLOSE = (("close-oblique", 0, 38), ("close-side", 90, 8), ("close-overhead", 0, 90))
-DIAGNOSTIC_REFERENCES = {
-    "beetle": {
-        "title": "Jewel beetle dorsal and ventral anatomy",
-        "author": "Ben Sale",
-        "license": "CC BY 2.0",
-        "license_url": "https://creativecommons.org/licenses/by/2.0/",
-        "source": "https://commons.wikimedia.org/wiki/File:Chrysochroa_baudoni_(31426347240).jpg",
-        "download": "https://upload.wikimedia.org/wikipedia/commons/0/0b/Chrysochroa_baudoni_%2831426347240%29.jpg",
-        "sha256": "7ab1e4e3b705bc02fd0f62273003397383c82c1c3d77fce17cfc30d3231729b0",
-        "detail_box": [205, 150, 621, 566],
-    },
-    "watch": {
-        "title": "Waltham pocket-watch movement",
-        "author": "Outwatcher",
-        "license": "CC BY-SA 4.0",
-        "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
-        "source": "https://commons.wikimedia.org/wiki/File:Movement_of_Waltham_Model_1898.jpg",
-        "download": "https://upload.wikimedia.org/wikipedia/commons/8/80/Movement_of_Waltham_Model_1898.jpg",
-        "sha256": "d8e4bfc7e14c4fad766147cbe425a985f1d14960f35909a892c4b04178a02033",
-        "detail_box": [1290, 1740, 1706, 2156],
-    },
-}
+RENDER_SIZE = (1280, 1024)
+VIEW_COUNT = 32
+VIDEO_FPS = 24
+FRAMES_PER_VIEW = 6
+VIDEO_FRAMES = (VIEW_COUNT - 1) * FRAMES_PER_VIEW + 1
+TURNS = 2
+CLOSEUPS = ("004", "016")
+CLOSEUP_FOV = 16
+
+LINEUP_IDS = "ABCDEFGHIJ"
+LINEUP_VIEW = "010"
+TRIAL_SECONDS = 600
+WEIGHTS = {"form_scale": 15, "detail": 30, "response": 25, "consistency": 15}
+ANCHORS = (0, 10, 20, 35, 50, 65, 78, 88, 95, 100)
 
 
-def diagnostic_reference(receipt):
-    subject = receipt.get("subject")
-    if isinstance(subject, str) and subject.casefold() in DIAGNOSTIC_REFERENCES:
-        return DIAGNOSTIC_REFERENCES[subject.casefold()]
-    prompt = receipt.get("prompt")
-    if isinstance(prompt, str) and "jewel beetle" in prompt.casefold():
-        return DIAGNOSTIC_REFERENCES["beetle"]
-    if isinstance(prompt, str) and "watch movement" in prompt.casefold():
-        return DIAGNOSTIC_REFERENCES["watch"]
-    return MACRO_REFERENCES.get(prompt) if isinstance(prompt, str) else None
-
-
-def read_reference(reference):
-    cache = data_root() / ".bokehforge" / "splat-diagnostic-photos"
-    expected = reference["sha256"]
-    path = cache / f"{expected}.jpg"
-    if path.is_file():
-        content = path.read_bytes()
-        if sha256(content).hexdigest() == expected:
-            return content
-    request = Request(reference["download"], headers={"User-Agent": "BokehForge/0.1 (diagnostic splat references)"})
-    with urlopen(request, timeout=5) as response:
-        content = response.read(8 * 1024 * 1024)
-    if sha256(content).hexdigest() != expected:
-        raise ValueError("Diagnostic photograph does not match its pinned revision.")
-    cache.mkdir(parents=True, exist_ok=True)
-    with NamedTemporaryFile(dir=cache, delete=False) as temporary:
-        pending = Path(temporary.name)
-        try:
-            temporary.write(content)
-            temporary.close()
-            pending.replace(path)
-        finally:
-            pending.unlink(missing_ok=True)
-    return content
-
-
-def add_reference(folder, sheet, reference, context_view):
-    with Image.open(BytesIO(read_reference(reference))) as photo:
-        thumb = ImageOps.exif_transpose(photo).convert("RGB")
-        detail = ImageOps.exif_transpose(photo.crop(reference["detail_box"])).convert("RGB")
-    thumb.thumbnail((416, 340), Image.Resampling.LANCZOS)
-    with Image.open(folder / "views" / f"{context_view}.png") as image:
-        context = image.copy()
-    context.thumbnail((416, 306), Image.Resampling.LANCZOS)
-    width = sheet.width + 440
-    detail_top = 416
-    context_top = detail_top + detail.height + 32
-    panel = Image.new("RGB", (width, max(sheet.height, context_top + context.height + 20)), "#252525")
-    panel.paste(sheet, (0, 0))
-    left = sheet.width + 12
-    draw = ImageDraw.Draw(panel)
-    draw.text((left, 8), "DIAGNOSTIC PHOTOGRAPH", fill="white")
-    draw.text((left, 24), reference["title"], fill="white")
-    draw.text((left, 40), f'{reference["author"]} · {reference["license"]} · crops', fill="white")
-    panel.paste(thumb, (left, 62))
-    panel.paste(detail, (left, detail_top))
-    draw.text((left, detail_top + detail.height + 2), "Photographic detail at native pixels", fill="white")
-    panel.paste(context, (left, context_top))
-    draw.text((left, context_top + context.height + 2), f"Asset in context · {context_view}", fill="white")
-    detail.save(folder / "reference-detail.png", compress_level=1)
-    return panel
+@contextmanager
+def exclusive(path):
+    """Block in the kernel until the other packet builder or grader releases the lock."""
+    with path.open("a") as handle:
+        flock(handle, LOCK_EX)
+        yield
 
 
 def descriptor_for(path):
@@ -156,51 +92,32 @@ def fit_orbit(path, header):
     low, high = np.quantile(points, [0.005, 0.995], axis=0)
     center = (low + high) / 2
     radius = max(float(np.quantile(np.linalg.norm(points - center, axis=1), 0.995)), .00001)
-    return center, np.median(points, axis=0), radius
+    return center, radius
 
 
-def frame(position, quaternion, fov, width, height, clip, mesh):
-    return dict(position=list(position), quaternion=list(quaternion), fov=fov,
-                size=[width, height], width=width, height=height, clip=clip, mesh=mesh)
-
-
-def orbit_frames(path, header, asset):
-    center, median, radius = fit_orbit(path, header)
-    pivot = asset["orbit_center"]
-    close_center = np.asarray(pivot) if pivot is not None else median
+def orbit_frames(center, radius, asset):
+    """Aim at the center and derive the right vector from yaw, even at the poles."""
     z_up = asset["up"] == "z"
     up = np.array([0, 0, 1] if z_up else [0, 1, 0])
     front = np.array([0, 1, 0] if z_up else [0, 0, 1])
     side = np.cross(up, front)
     distance = radius / sin(atan(.83 * tan(radians(15))))
-    frames = {}
-    for name, yaw, pitch in ORBIT + CLOSE:
-        yaw, pitch = radians(yaw), radians(pitch)
+    frames = []
+    for index in range(VIDEO_FRAMES):
+        t = index / (VIDEO_FRAMES - 1)
+        yaw = radians(360 * TURNS * t)
+        pitch = radians(90 - 180 * t)
         back = cos(pitch) * (cos(yaw) * front + sin(yaw) * side) + sin(pitch) * up
         right = cos(yaw) * side - sin(yaw) * front
         rotation = Rotation.from_matrix(np.column_stack([right, np.cross(back, right), back])).as_quat()
-        close = name.startswith("close-")
-        target = close_center if close else center
-        frames[name] = frame(target + distance * back, rotation, 16 if close else 30,
-                             1280, 1024, [.005 * distance, 15 * distance], asset["mesh"])
+        frames.append(dict(position=list(center + distance * back), quaternion=list(rotation), fov=30,
+                           size=list(RENDER_SIZE), width=RENDER_SIZE[0], height=RENDER_SIZE[1],
+                           clip=[.005 * distance, 15 * distance], mesh=asset["mesh"]))
     return frames
 
 
-def saved_frames(asset, all_views):
-    views = asset["views"]
-    indices = list(range(len(views)))
-    if not all_views and len(views) > 6:
-        indices = [0, *np.linspace(1, len(views) - 1, 5, dtype=int)]
-    frames = {}
-    for i in indices:
-        view = views[i]
-        w, x, y, z = view["quaternion"]
-        width = min(1280, max(1, round(1280 * view["aspect"])))
-        height = min(1280, max(1, round(width / view["aspect"])))
-        label = "photographic" if view["label"] == "Photographic view" else f"saved-{i:03d}"
-        frames[label] = frame(view["position"], [x, y, z, w], view["fov"], width, height,
-                              [.001, 1000], asset["mesh"])
-    return frames
+def numbered_views(orbit):
+    return {f"{i:03d}": view for i, view in enumerate(orbit[::FRAMES_PER_VIEW], 1)}
 
 
 def next_message(messages, expected):
@@ -271,17 +188,17 @@ class RenderHandler(BaseHTTPRequestHandler):
             messages = wire.messages(binary=True)
             wire.send("open", asset=job["asset"])
             ready = next_message(messages, "ready")
-            for name, view in job["frames"].items():
-                # Let the new camera settle before saving its lossless still.
+
+            def draw(view):
+                # Let the Gaussian depth sort settle after changing cameras.
                 for _ in range(2):
                     wire.send("draw", frame=view)
                     pixels = next_message(messages, "pixels")
-                size = tuple(view["size"])
-                if len(pixels) != size[0] * size[1] * 4:
+                if len(pixels) != RENDER_SIZE[0] * RENDER_SIZE[1] * 4:
                     raise ValueError("The renderer returned an incomplete frame.")
-                Image.frombytes("RGBA", size, pixels).convert("RGB").save(
-                    job["views"] / f"{name}.png", compress_level=1 if job["grade_packets"] else 6
-                )
+                return Image.frombytes("RGBA", RENDER_SIZE, pixels).convert("RGB")
+
+            write_packet(job["folder"], job["orbit"], draw)
             job["result"].put(ready["adapter"])
         except Exception as error:
             job["result"].put(error)
@@ -307,7 +224,7 @@ def capture(job, runtime, profile):
             exit_watcher = Thread(target=report_browser_exit, args=(browser, job["result"]), daemon=True)
             exit_watcher.start()
             try:
-                result = job["result"].get(timeout=45 + 8 * len(job["frames"]))
+                result = job["result"].get(timeout=45 + 8 * (len(job["orbit"]) + len(CLOSEUPS)))
             except Empty as error:
                 raise ValueError("Stackroom's browser renderer did not finish.") from error
             if isinstance(result, Exception):
@@ -321,42 +238,59 @@ def capture(job, runtime, profile):
             thread.join()
 
 
-def write_packet(folder, frames, reference):
-    names = list(frames)
-    tile_width, tile_height = 256, 198
-    strip_height = tile_height * ((len(names) + 3) // 4)
-    edge = 448
-    sheet = Image.new("RGB", (tile_width * 4, strip_height + edge + 26), "#252525")
-    draw = ImageDraw.Draw(sheet)
-    for i, name in enumerate(names):
+def write_packet(folder, orbit, draw):
+    """Encode the orbit as it renders. Save only the 32 matching views and the sheet."""
+    views = folder / "views"
+    views.mkdir()
+    path = folder / "overview.mp4"
+    video = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), VIDEO_FPS, RENDER_SIZE)
+    try:
+        if not video.isOpened():
+            raise ValueError("Could not open the MP4 encoder.")
+        for i, view in enumerate(orbit):
+            image = draw(view)
+            video.write(cv2.cvtColor(np.asarray(image), cv2.COLOR_RGB2BGR))
+            if i % FRAMES_PER_VIEW == 0:
+                image.save(views / f"{i // FRAMES_PER_VIEW + 1:03d}.png", compress_level=1)
+    finally:
+        video.release()
+    check = cv2.VideoCapture(str(path))
+    try:
+        if check.get(cv2.CAP_PROP_FRAME_COUNT) != len(orbit):
+            raise ValueError("The encoder returned an incomplete overview video.")
+    finally:
+        check.release()
+
+    write_sheet(folder, numbered_views(orbit), draw)
+
+
+def write_sheet(folder, frames, draw):
+    """Show two narrower fields of view above the time-ordered thumbnail grid."""
+    width, height = RENDER_SIZE
+    columns = 8
+    rows = VIEW_COUNT // columns
+    gap, caption = 12, 36
+    thumb_width = (2 * width - (columns - 2) * gap) // columns
+    thumb_height = round(thumb_width * height / width)
+    grid_top = height + caption + 2 * gap
+    sheet = Image.new("RGB", (2 * width + 3 * gap, grid_top + rows * (thumb_height + caption + gap)), "#202124")
+    labels = ImageDraw.Draw(sheet)
+    font = ImageFont.load_default(size=22)
+    for i, name in enumerate(CLOSEUPS):
+        close = draw({**frames[name], "fov": CLOSEUP_FOV})
+        x = gap + i * (width + gap)
+        sheet.paste(close, (x, gap))
+        labels.text((x, gap + height + 6), f"Close-up   /   {name}", font=font, fill="white")
+    for i, name in enumerate(frames):
+        x = gap + (i % columns) * (thumb_width + gap)
+        y = grid_top + (i // columns) * (thumb_height + caption + gap)
         with Image.open(folder / "views" / f"{name}.png") as image:
-            image.thumbnail((tile_width - 8, tile_height - 20), Image.Resampling.LANCZOS)
-            x, y = tile_width * (i % 4), tile_height * (i // 4)
-            sheet.paste(image, (x + (tile_width - image.width) // 2, y))
-            draw.text((x + 5, y + tile_height - 18), name, fill="white")
-    crops = {}
-    focus = ("close-oblique", "close-side") if "close-oblique" in frames else (names[0], names[-1])
-    for i, name in enumerate(focus):
-        with Image.open(folder / "views" / f"{name}.png") as image:
-            span = min(edge, image.width, image.height)
-            x, y = (image.width - span) // 2, (image.height - span) // 2
-            box = (x, y, x + span, y + span)
-            crop = image.crop(box)
-            crop.save(folder / f"detail-{i + 1}.png")
-            sheet.paste(crop, (i * (tile_width * 2) + 16, strip_height))
-            draw.text((i * (tile_width * 2) + 16, strip_height + edge + 4),
-                      f"{name} at native pixels", fill="white")
-            crops[f"detail-{i + 1}.png"] = {"view": name, "box": box}
-    reference_issue = None
-    if reference is not None:
-        try:
-            context_view = "close-overhead" if "close-overhead" in frames else names[-1]
-            sheet = add_reference(folder, sheet, reference, context_view)
-        except (OSError, ValueError) as error:
-            reference_issue = str(error)
-            reference = None
+            sheet.paste(image.resize((thumb_width, thumb_height), Image.Resampling.LANCZOS), (x, y))
+        labels.text((x, y + thumb_height + 6), name, font=font, fill="white", anchor="lt")
+        seconds = i * FRAMES_PER_VIEW / VIDEO_FPS
+        labels.text((x + thumb_width, y + thumb_height + 6), f"{seconds:.2f} s",
+                    font=font, fill="#c0c4ca", anchor="rt")
     sheet.save(folder / "packet.png", compress_level=1)
-    return {"native_crops": crops, "diagnostic_reference": reference, "reference_issue": reference_issue}
 
 
 def renderer_revision(runtime):
@@ -393,17 +327,11 @@ def cache_packet(cache, folder, record):
                 raise
 
 
-def render_asset(source, folder, runtime, all_views, packet_revision):
-    grade_packets = packet_revision is not None
+def render_asset(source, folder, runtime, packet_revision, cache_root):
     descriptor = descriptor_for(source)
     asset = load_asset(source, descriptor)
     data = asset.data.copy()
     receipt = read_object(source.with_name("generation.json"))
-    settings = receipt.get("settings")
-    spherical = settings.get("spherical_orbit") if isinstance(settings, dict) else None
-    saved = bool(data["views"]) and spherical is not True and (
-        data["views"][0]["label"] == "Photographic view" or receipt.get("camera_mode") == "scene"
-    )
     declared_use = receipt.get("prompt")
     if isinstance(declared_use, str):
         declared_use = " ".join(declared_use.split())[:600]
@@ -412,20 +340,22 @@ def render_asset(source, folder, runtime, all_views, packet_revision):
     capture_path = descriptor.get("capture") or source.parent / "capture" / "capture.json"
     scale = read_object(Path(capture_path)).get("positions_to_metres")
     calibrated = type(scale) in (float, int) and 0 < scale < 1e20
-    reference = diagnostic_reference(receipt) if grade_packets else None
-    cache = None
-    if grade_packets:
-        key = json.dumps([packet_revision, str(source), data, saved, declared_use, calibrated,
-                          receipt.get("subject"), reference], sort_keys=True)
-        cache = ROOT / "artifacts" / "splat-packet-cache" / sha256(key.encode()).hexdigest()
-        record = read_object(cache / "record.json")
-        views_ready = all((cache / "views" / f"{name}.png").is_file() for name in record.get("frames", ()))
-        if record.get("status") == "rendered" and views_ready and (cache / "packet.png").is_file():
-            shutil.copytree(cache, folder, dirs_exist_ok=True, ignore=shutil.ignore_patterns("record.json"))
-            verify_sources(asset)
-            return {**record, "evidence": "reused"}
-    views = folder / "views"
-    views.mkdir()
+    key = json.dumps([packet_revision, str(source), data, declared_use, calibrated,
+                      receipt.get("subject")], sort_keys=True)
+    cache = cache_root / sha256(key.encode()).hexdigest()
+    # The second builder checks the cache only after the first has published it.
+    with exclusive(cache.with_suffix(".lock")):
+        return render_or_reuse(asset, data, source, folder, runtime, cache, receipt, declared_use, calibrated)
+
+
+def render_or_reuse(asset, data, source, folder, runtime, cache, receipt, declared_use, calibrated):
+    record = read_object(cache / "record.json")
+    if (record.get("status") == "rendered" and (cache / "packet.png").is_file()
+            and (cache / "overview.mp4").is_file() and len(record.get("frames", ())) == VIEW_COUNT
+            and all((cache / "views" / f"{name}.png").is_file() for name in record["frames"])):
+        shutil.copytree(cache, folder, dirs_exist_ok=True, ignore=shutil.ignore_patterns("record.json"))
+        verify_sources(asset)
+        return {**record, "evidence": "reused"}
     # Chromium helpers can finish writing the disposable profile after the last frame arrives.
     with TemporaryDirectory(prefix="splat-review-", ignore_cleanup_errors=True) as tmp:
         path = source
@@ -441,23 +371,225 @@ def render_asset(source, folder, runtime, all_views, packet_revision):
         data["ply_version"] = file_revision(path.stat())
         if asset.mesh:
             files["mesh"] = asset.mesh
-        frames = saved_frames(data, all_views or grade_packets) if saved else orbit_frames(path, header, data)
-        job = dict(token=token_urlsafe(24), asset=data, files=files, frames=frames,
-                   views=views, result=Queue(), grade_packets=grade_packets)
+        orbit = orbit_frames(*fit_orbit(path, header), data)
+        job = dict(token=token_urlsafe(24), asset=data, files=files, orbit=orbit, folder=folder, result=Queue())
         adapter = capture(job, runtime, str(Path(tmp) / "browser"))
+    # Renaming or copying the same PLY must not buy another selector trial.
+    with source.open("rb") as stream:
+        digest = file_digest(stream, "sha256")
+    if asset.mesh:
+        with asset.mesh.open("rb") as stream:
+            digest.update(file_digest(stream, "sha256").digest())
     verify_sources(asset)
-    record = {"status": "rendered", "evidence": "fresh", "view_scope": "saved" if saved else "orbit",
+    record = {"status": "rendered", "evidence": "fresh", "view_scope": "spiral",
               "subject": receipt.get("subject"), "gaussians": data["gaussians"],
               "up": data["up"], "mesh": data["mesh"], "adapter": adapter,
               "declared_use": declared_use, "calibrated_scale": calibrated,
-              "source_revision": asset.data["ply_version"], "frames": frames,
-              **write_packet(folder, frames, reference)}
-    if cache is not None and record["reference_issue"] is None:
-        try:
-            cache_packet(cache, folder, record)
-        except OSError as error:
-            record["cache_issue"] = str(error)
+              "source_revision": asset.data["ply_version"], "frames": numbered_views(orbit),
+              "video_fps": VIDEO_FPS, "video_frames": len(orbit), "frames_per_view": FRAMES_PER_VIEW,
+              "turns": TURNS, "closeup_views": CLOSEUPS, "closeup_fov": CLOSEUP_FOV,
+              "candidate": digest.hexdigest()}
+    try:
+        cache_packet(cache, folder, record)
+    except OSError as error:
+        record["cache_issue"] = str(error)
     return record
+
+
+def trial_dir(candidate):
+    if len(candidate) != 64 or any(c not in "0123456789abcdef" for c in candidate):
+        raise ValueError("Invalid candidate digest")
+    return blind_root() / "trials" / POOL_VERSION / candidate
+
+
+def read_assignment(key):
+    assignment = json.loads(key.read_text())
+    if not isinstance(assignment, dict) or sorted(assignment) != list(LINEUP_IDS):
+        raise ValueError("Invalid blind key")
+    photos = [i for i in assignment.values() if i is not None]
+    if (len(photos) != len(LINEUP_IDS) - 1 or any(type(i) is not int or not 0 <= i < POOL_SIZE for i in photos)
+            or len(set(photos)) != len(photos)):
+        raise ValueError("Expected one candidate and nine distinct photos")
+    return assignment
+
+
+def prepare_lineup(candidate, packet, cache_root):
+    """Draw once per asset, independently of the prompt, filename and other metadata."""
+    pool = ensure_pool()
+    private = trial_dir(candidate)
+    private.mkdir(mode=0o700, parents=True, exist_ok=True)
+    key = private / "key.json"
+    with exclusive(private / "trial.lock"):
+        if not key.exists():
+            if (private / "attempt.json").exists() or (private / "ranking.json").exists():
+                raise ValueError("Missing key for an existing blind trial. Do not redraw.")
+            rng = SystemRandom()
+            choices = rng.sample(range(POOL_SIZE), len(LINEUP_IDS) - 1) + [None]
+            rng.shuffle(choices)
+            pending = private / "pending.json"
+            pending.write_text(json.dumps(dict(zip(LINEUP_IDS, choices, strict=True))) + "\n")
+            pending.replace(key)
+        assignment = read_assignment(key)
+        # The cached candidate is never part of the unblinded technical packet.
+        cache = cache_root / "blind" / POOL_VERSION
+        cache.mkdir(parents=True, exist_ok=True)
+        synthetic = cache / f"{candidate}.png"
+        if not synthetic.exists():
+            with TemporaryDirectory(dir=cache) as temp:
+                path = Path(temp) / "candidate.png"
+                normalize_lineup_image(packet / "views" / f"{LINEUP_VIEW}.png").save(path)
+                path.replace(synthetic)
+    # Only anonymous, independent image copies go in the selector directory.
+    destination = Path(mkdtemp(prefix="images-", dir="/tmp"))
+    try:
+        for label in LINEUP_IDS:
+            row = assignment[label]
+            source = synthetic if row is None else pool / f"{row:03d}.png"
+            path = destination / f"{label}.png"
+            with Image.open(source) as image:
+                if image.mode != "RGB" or image.size != (LINEUP_SIDE, LINEUP_SIDE):
+                    raise ValueError("Unexpected lineup image format")
+                # A fresh buffer drops metadata. Stored PNG blocks give all files the same size.
+                pixels = Image.frombytes("RGB", image.size, image.tobytes())
+                pixels.save(path, compress_level=0)
+            path.chmod(0o400)
+            os.utime(path, (0, 0))
+        return destination
+    except BaseException:
+        shutil.rmtree(destination)
+        raise
+
+
+def validate_ranking(ranking):
+    if not isinstance(ranking, list) or len(ranking) != len(LINEUP_IDS):
+        raise ValueError("Expected exactly ten ranked pairs")
+    for pair in ranking:
+        if (not isinstance(pair, list) or len(pair) != 2 or not isinstance(pair[0], str)
+                or type(pair[1]) is not int or not 0 <= pair[1] <= 100):
+            raise ValueError("Expected [ID, integer percentage] pairs")
+    if sorted(label for label, _ in ranking) != list(LINEUP_IDS):
+        raise ValueError("Expected each ID exactly once")
+    points = [p for _, p in ranking]
+    if points != sorted(points, reverse=True) or sum(points) != 100:
+        raise ValueError("Percentages must descend and sum to 100")
+    return ranking
+
+
+def trial_for_packet(packet):
+    """Only the grader resolves a technical sheet to its private trial and anonymous directory."""
+    sheet = Path(packet).resolve()
+    records = json.loads((sheet.parent.parent / "manifest.json").read_text())
+    for record in records:
+        if record["code"] == sheet.parent.name and sheet.name == "packet.png" and "lineup" in record:
+            return trial_dir(record["candidate"]), Path(record["lineup"])
+    raise ValueError("No matching blind trial in manifest")
+
+
+def check_lineup(lineup):
+    expected = {lineup / f"{label}.png" for label in LINEUP_IDS}
+    if (lineup.parent != Path("/tmp") or not lineup.name.startswith("images-")
+            or lineup.is_symlink() or set(lineup.iterdir()) != expected
+            or not all(p.is_file() and not p.is_symlink() for p in expected)):
+        raise ValueError("Expected a standalone anonymous lineup")
+
+
+def reserve_blind_trial(packet, *, can_spawn=True):
+    """Only None authorizes dispatch. Concurrent graders wait for the owner's single reply."""
+    private, lineup = trial_for_packet(packet)
+    result = private / "ranking.json"
+    attempt = private / "attempt.json"
+    with exclusive(private / "trial.lock"):
+        if result.exists():
+            return validate_ranking(json.loads(result.read_text()))
+        if not attempt.exists():
+            if not can_spawn:
+                raise ValueError("No saved trial and selector unavailable")
+            check_lineup(lineup)
+            if not (private / "key.json").is_file():
+                raise ValueError("Missing trial key")
+            with attempt.open("x") as stream:
+                json.dump(dict(state="reserved", owner=str(lineup), expires=time() + TRIAL_SECONDS), stream)
+            return None
+        current = json.loads(attempt.read_text())
+        remaining = current.get("expires", 0) - time()
+        if current.get("state") != "reserved" or remaining <= 0:
+            raise ValueError("Trial already attempted. Do not resubmit.")
+        # Register under the same lock used for publication so no wakeup can be missed.
+        pipe = private / ("wait-" + token_urlsafe(16))
+        os.mkfifo(pipe, 0o600)
+        fd = os.open(pipe, os.O_RDWR | os.O_NONBLOCK)
+    try:
+        select([fd], [], [], remaining)
+    finally:
+        pipe.unlink(missing_ok=True)
+        os.close(fd)
+    with exclusive(private / "trial.lock"):
+        if result.exists():
+            return validate_ranking(json.loads(result.read_text()))
+    raise ValueError("Blind trial failed or timed out. Do not resubmit.")
+
+
+def notify_graders(private):
+    for pipe in private.glob("wait-*"):
+        try:
+            if not pipe.is_fifo():
+                continue
+            fd = os.open(pipe, os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+            try:
+                os.write(fd, b"1")
+            finally:
+                os.close(fd)
+        except OSError:
+            # A waiting grader may have exited or timed out.
+            continue
+
+
+def save_blind_ranking(packet, reply):
+    """Close the reservation even for a failed dispatch (None) or malformed reply."""
+    private, lineup = trial_for_packet(packet)
+    with exclusive(private / "trial.lock"):
+        attempt = private / "attempt.json"
+        current = json.loads(attempt.read_text())
+        if current.get("state") != "reserved" or current.get("owner") != str(lineup):
+            raise ValueError("This packet does not own an open trial")
+        try:
+            attempt.write_text(json.dumps({"state": "closed"}) + "\n")
+            if reply is None or time() >= current["expires"]:
+                raise ValueError("Blind trial failed or timed out. Do not resubmit.")
+            ranking = validate_ranking(json.loads(reply))
+            with (private / "ranking.json").open("x") as stream:
+                json.dump(ranking, stream)
+            return ranking
+        finally:
+            notify_graders(private)
+
+
+def technical_score(points):
+    """Use None for a criterion outside the declared role. Keep exact fractions until the end."""
+    if points.keys() != WEIGHTS.keys():
+        raise ValueError("Expected all four criterion names")
+    included = {k: v for k, v in points.items() if v is not None}
+    if not included or any(type(v) is not int or v not in ANCHORS for v in included.values()):
+        raise ValueError("Choose an anchor for each applicable criterion")
+    mean = Fraction(sum(WEIGHTS[k] * v for k, v in included.items()), sum(WEIGHTS[k] for k in included))
+    return (3 * min(included.values()) + mean) / 4
+
+
+def final_grade(packet, points):
+    """Read the answer only after successful validation of a stored ranking."""
+    technical = technical_score(points)
+    private, _ = trial_for_packet(packet)
+    with exclusive(private / "trial.lock"):
+        ranking = validate_ranking(json.loads((private / "ranking.json").read_text()))
+        key = read_assignment(private / "key.json")
+    label = next(k for k, v in key.items() if v is None)
+    p = dict(ranking)[label]
+    positions = [i for i, (_, value) in enumerate(ranking, 1) if value == p]
+    rank = Fraction(sum(positions), len(positions))
+    deduction = 20 * max(0, p - 10) / (90 * rank)
+    final = int(max(0, technical - deduction) + Fraction(1, 2))
+    return dict(technical=float(technical), probability=p, rank=float(rank),
+                deduction=float(deduction), final=final)
 
 
 def packet_index(output, records):
@@ -466,51 +598,67 @@ def packet_index(output, records):
         if entry["status"] != "rendered":
             packets.append({"code": entry["code"], "error": entry["reason"]})
             continue
-        reference = entry["diagnostic_reference"]
-        packets.append({
+        packet = {
             "code": entry["code"], "packet": str(output / entry["code"] / "packet.png"),
             "view_scope": entry["view_scope"], "views": len(entry["frames"]), "mesh": entry["mesh"],
+            "video": str(output / entry["code"] / "overview.mp4"),
+            "video_fps": entry["video_fps"], "frames_per_view": entry["frames_per_view"],
+            "closeup_views": entry["closeup_views"],
             "declared_use": entry["declared_use"], "calibrated_scale": entry["calibrated_scale"],
-            "diagnostic_reference": reference["title"] if reference else None,
-        })
+        }
+        if "blind_error" in entry:
+            packet["blind_error"] = entry["blind_error"]
+        else:
+            packet["lineup"] = entry["lineup"]
+        packets.append(packet)
     return {"directory": str(output), "packets": packets}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("splats", nargs="+", type=Path)
-    parser.add_argument("--all-saved-views", action="store_true", help="Include every camera in a saved-view review.")
-    parser.add_argument("--grade-packets", action="store_true",
-                        help="Include matched diagnostic photos and print the ordered packet index as JSON.")
+    parser.add_argument("splats", nargs="+", type=Path, metavar="PLY")
+    # Older invocations also produce the same complete packet.
+    parser.add_argument("--all-saved-views", "--grade-packets", "--grade-video",
+                        action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
-    artifacts = ROOT / "artifacts"
-    artifacts.mkdir(exist_ok=True)
-    output = Path(mkdtemp(prefix="splat-review.", dir=artifacts))
+    output = Path(mkdtemp(prefix="splat-review.", dir="/tmp"))
+    cache_root = Path("/tmp") / f"splat-packet-cache-{os.getuid()}"
+    cache_root.mkdir(mode=0o700, exist_ok=True)
+    stat = cache_root.lstat()
+    if cache_root.is_symlink() or stat.st_uid != os.getuid() or stat.st_mode & 0o077:
+        raise ValueError("Expected a private splat packet cache.")
     env = os.environ.copy()
     cache = Path(env.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "bokehforge/stackroom"
     _driver_env(cache, env)
     records = []
     try:
         runtime = ViewerRuntime(_chromium(print), "", env)
-        packet_revision = renderer_revision(runtime) if args.grade_packets else None
+        packet_revision = renderer_revision(runtime)
         setup_error = None
     except (OSError, ValueError) as error:
         setup_error = str(error)
     for i, path in enumerate(args.splats, 1):
         path = path.expanduser().resolve()
         folder = output / f"{i:03d}"
-        folder.mkdir()
         if setup_error is not None:
             result = {"status": "unrendered", "reason": setup_error}
         else:
             try:
-                result = render_asset(path, folder, runtime, args.all_saved_views, packet_revision)
+                # Publish only complete packets, including on renderer or encoder failure.
+                with TemporaryDirectory(dir=output) as staging:
+                    result = render_asset(path, Path(staging), runtime, packet_revision, cache_root)
+                    Path(staging).rename(folder)
             except (OSError, ValueError) as error:
                 result = {"status": "unrendered", "reason": str(error)}
+        if result["status"] == "rendered":
+            try:
+                result["lineup"] = str(prepare_lineup(result["candidate"], folder, cache_root))
+            except (OSError, ValueError, RuntimeError) as error:
+                result["blind_error"] = str(error)
         records.append({"input": str(path), "code": folder.name, **result})
         print(folder.name, result["status"], flush=True)
     (output / "manifest.json").write_text(json.dumps(records, indent=2, allow_nan=False) + "\n")
-    print(json.dumps(packet_index(output, records)) if args.grade_packets else output)
+    print(json.dumps(packet_index(output, records)))
 
 
 if __name__ == "__main__":
