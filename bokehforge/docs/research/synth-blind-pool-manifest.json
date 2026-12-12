@@ -1,0 +1,1260 @@
+[
+  {
+    "group": "teapot",
+    "title": "Teapot (1940.228)",
+    "url": "https://openaccess-cdn.clevelandart.org/1940.228/1940.228_print.jpg",
+    "source": "https://www.clevelandart.org/art/1940.228",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "sha256": "a4b53e8ba0e9e1daa6d15e304d163f1a080c73d62cadea184653ad031092fbfd",
+    "max_cm": 24.4,
+    "size_basis": "museum",
+    "features": [
+      "reflections",
+      "engraving"
+    ]
+  },
+  {
+    "group": "teapot",
+    "title": "Covered Teapot (1966.500.1)",
+    "url": "https://openaccess-cdn.clevelandart.org/1966.500.1/1966.500.1_print.jpg",
+    "source": "https://www.clevelandart.org/art/1966.500.1",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "sha256": "6ae1059835e0c24b3c32373d43d94002c60c87361677ecdc75b3fae78a0d100a",
+    "max_cm": 17.8,
+    "size_basis": "museum"
+  },
+  {
+    "group": "teapot",
+    "title": "Teapot with Begonias (2022.168)",
+    "url": "https://openaccess-cdn.clevelandart.org/2022.168/2022.168_print.jpg",
+    "source": "https://www.clevelandart.org/art/2022.168",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "sha256": "7c7789e62cc9139e9452747634cef209b730c1a71a4d1f1749bfae9983606917",
+    "max_cm": 10.5,
+    "size_basis": "museum"
+  },
+  {
+    "group": "teapot",
+    "title": "Teapot with Bamboo (2022.203)",
+    "url": "https://openaccess-cdn.clevelandart.org/2022.203/2022.203_print.jpg",
+    "source": "https://www.clevelandart.org/art/2022.203",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "sha256": "475f94479bf4dca7fd3e5cfea0f391ccaf4a2b0a1d9d7191f653651b18a7680a",
+    "max_cm": 16.0,
+    "size_basis": "museum"
+  },
+  {
+    "group": "mask",
+    "title": "Face Mask (Agboho mmuo) (2016.10)",
+    "url": "https://openaccess-cdn.clevelandart.org/2016.10/2016.10_print.jpg",
+    "source": "https://www.clevelandart.org/art/2016.10",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "max_cm": 16.9,
+    "sha256": "439e5053a4d8bc039deddaa10815cfccb8a9e1365178989ddd075a6f23282ba0",
+    "size_basis": "museum"
+  },
+  {
+    "group": "mask",
+    "title": "Processional Mask of a Bodhisattva (1950.581)",
+    "url": "https://openaccess-cdn.clevelandart.org/1950.581/1950.581_print.jpg",
+    "source": "https://www.clevelandart.org/art/1950.581",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "max_cm": 22.0,
+    "sha256": "36ae9adb5a70e0d73eee964445f0e846223764a0692c40dc2f8c9577bc302b50",
+    "size_basis": "museum"
+  },
+  {
+    "group": "mask",
+    "title": "Mask (1950.409)",
+    "url": "https://openaccess-cdn.clevelandart.org/1950.409/1950.409_print.jpg",
+    "source": "https://www.clevelandart.org/art/1950.409",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "max_cm": 13.4,
+    "sha256": "4a304814bced95f45d6abe329b61cb75f2afae27c6786f8b4bda64fc47056987",
+    "size_basis": "museum"
+  },
+  {
+    "group": "mask",
+    "title": "Mask (1979.83)",
+    "url": "https://openaccess-cdn.clevelandart.org/1979.83/1979.83_print.jpg",
+    "source": "https://www.clevelandart.org/art/1979.83",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "max_cm": 21.4,
+    "sha256": "5772ba2c3c10cae622abd7a13f7543dd49cb55cea4b1f880fa25165f1c0c8aa3",
+    "size_basis": "museum"
+  },
+  {
+    "group": "brooch",
+    "title": "Ornamental Brooch (1930.232)",
+    "url": "https://openaccess-cdn.clevelandart.org/1930.232/1930.232_print.jpg",
+    "source": "https://www.clevelandart.org/art/1930.232",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "sha256": "78fc002b9f4841a60d71901805b51413c733577792f38e50dcbcfa4096df6d04",
+    "max_cm": 5.1,
+    "size_basis": "museum",
+    "features": [
+      "fine texture"
+    ]
+  },
+  {
+    "group": "brooch",
+    "title": "Ornamental Brooch (1930.231)",
+    "url": "https://openaccess-cdn.clevelandart.org/1930.231/1930.231_print.jpg",
+    "source": "https://www.clevelandart.org/art/1930.231",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "sha256": "fbb26931a908ad2102c43a3f815938bd6e03f98ce909f75805db04a2e23bfc61",
+    "max_cm": 5.4,
+    "size_basis": "museum"
+  },
+  {
+    "group": "brooch",
+    "title": "Ornamental Brooch (1930.234)",
+    "url": "https://openaccess-cdn.clevelandart.org/1930.234/1930.234_print.jpg",
+    "source": "https://www.clevelandart.org/art/1930.234",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "sha256": "209aa13f1a470dd0c86e4073e406cc1f69438d31e7669a1fb47bedbe5c597729",
+    "max_cm": 4.9,
+    "size_basis": "museum"
+  },
+  {
+    "group": "brooch",
+    "title": "Ornamental Brooch (1930.230)",
+    "url": "https://openaccess-cdn.clevelandart.org/1930.230/1930.230_print.jpg",
+    "source": "https://www.clevelandart.org/art/1930.230",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "sha256": "e56a9b52a656729906c8b3947449f90562c36d894729d93a4f75b16bcb96779e",
+    "max_cm": 5.3,
+    "size_basis": "museum"
+  },
+  {
+    "group": "ring",
+    "title": "Finger Ring (1963.98)",
+    "url": "https://openaccess-cdn.clevelandart.org/1963.98/1963.98_print.jpg",
+    "source": "https://www.clevelandart.org/art/1963.98",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "sha256": "84b30b2d11010fe9f35005f82fee7da554d8772a6a5266af29d5ce4ccac8c153",
+    "max_cm": 2.0,
+    "size_basis": "museum"
+  },
+  {
+    "group": "ring",
+    "title": "Ring (1944.69)",
+    "url": "https://openaccess-cdn.clevelandart.org/1944.69/1944.69_print.jpg",
+    "source": "https://www.clevelandart.org/art/1944.69",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "sha256": "889e1fc89a589132ff19750a6993ae788d6f807e3c86afb397740784a0e256e5",
+    "max_cm": 2.3,
+    "size_basis": "museum",
+    "features": [
+      "transparency",
+      "reflections"
+    ]
+  },
+  {
+    "group": "ring",
+    "title": "Ring (1917.1042)",
+    "url": "https://openaccess-cdn.clevelandart.org/1917.1042/1917.1042_print.jpg",
+    "source": "https://www.clevelandart.org/art/1917.1042",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "sha256": "a1e9cfc88decdb208edc208a67e57279c7b592c8f89441cc7d46b01f1162ca2b",
+    "max_cm": 1.9,
+    "size_basis": "museum"
+  },
+  {
+    "group": "ring",
+    "title": "Ring (1944.68)",
+    "url": "https://openaccess-cdn.clevelandart.org/1944.68/1944.68_print.jpg",
+    "source": "https://www.clevelandart.org/art/1944.68",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "sha256": "0765181d7dc96db55353f17509381dbd408fffbf4200a4b3ebdfe522099ce4de",
+    "max_cm": 2.3,
+    "size_basis": "museum"
+  },
+  {
+    "group": "vase",
+    "title": "Portland Vase (1918.823)",
+    "url": "https://openaccess-cdn.clevelandart.org/1918.823/1918.823_print.jpg",
+    "source": "https://www.clevelandart.org/art/1918.823",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "sha256": "e73a8b0843c2094bb71396f93d8808545ea5b991b055dbb316db0f91d2d71b37",
+    "max_cm": 26.4,
+    "size_basis": "museum"
+  },
+  {
+    "group": "vase",
+    "title": "Vase with Golden Pheasants (1971.145)",
+    "url": "https://openaccess-cdn.clevelandart.org/1971.145/1971.145_print.jpg",
+    "source": "https://www.clevelandart.org/art/1971.145",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "sha256": "b15996e8922e4b60a0b2107eafa131f5e6890d0f8f896439005c2e14f26212e3",
+    "max_cm": 18.6,
+    "size_basis": "museum"
+  },
+  {
+    "group": "vase",
+    "title": "Vase (2017.208)",
+    "url": "https://openaccess-cdn.clevelandart.org/2017.208/2017.208_print.jpg",
+    "source": "https://www.clevelandart.org/art/2017.208",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "sha256": "04b29483005bbc4ee406100852febadf82c031ad1cd18dbe15115189a2d4e176",
+    "max_cm": 22.7,
+    "size_basis": "museum"
+  },
+  {
+    "group": "vase",
+    "title": "Vase (1997.260)",
+    "url": "https://openaccess-cdn.clevelandart.org/1997.260/1997.260_print.jpg",
+    "source": "https://www.clevelandart.org/art/1997.260",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "sha256": "d06883107d7a198994a0cc30fefc077621509bed061c31ea98e74603b9e0c1b7",
+    "max_cm": 19.2,
+    "size_basis": "museum"
+  },
+  {
+    "group": "bowl",
+    "title": "Bowl (1986.24)",
+    "url": "https://openaccess-cdn.clevelandart.org/1986.24/1986.24_print.jpg",
+    "source": "https://www.clevelandart.org/art/1986.24",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "sha256": "fe2d99ab67760eb8dec869bdfea96116a5428779167e2985da7ea8a16cecfff2",
+    "max_cm": 13.7,
+    "size_basis": "museum",
+    "features": [
+      "reflections",
+      "engraving"
+    ]
+  },
+  {
+    "group": "bowl",
+    "title": "Bowl (1918.442)",
+    "url": "https://openaccess-cdn.clevelandart.org/1918.442/1918.442_print.jpg",
+    "source": "https://www.clevelandart.org/art/1918.442",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "sha256": "343e7a60ca5433671a3069bcda274853f8f6c03f5df0b90162938e7b3ac8a1d4",
+    "max_cm": 25.1,
+    "size_basis": "museum"
+  },
+  {
+    "group": "bowl",
+    "title": "Punch Bowl (1938.331)",
+    "url": "https://openaccess-cdn.clevelandart.org/1938.331/1938.331_print.jpg",
+    "source": "https://www.clevelandart.org/art/1938.331",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "max_cm": 27.7,
+    "sha256": "6de7e18ba01ff1155b1461a42e1d4c53f7f0626f8dfabe91858d0e2f00ac1dbc",
+    "size_basis": "museum"
+  },
+  {
+    "group": "bowl",
+    "title": "Marbled Bowl (2012.449)",
+    "url": "https://openaccess-cdn.clevelandart.org/2012.449/2012.449_print.jpg",
+    "source": "https://www.clevelandart.org/art/2012.449",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "max_cm": 13.3,
+    "sha256": "854d1cdf8aa627baa5cef5c0c230698856c1bdf1d4a8ff5894ac796967933dab",
+    "size_basis": "museum"
+  },
+  {
+    "group": "bell",
+    "title": "Bronze Ritual Bell (1992.118)",
+    "url": "https://openaccess-cdn.clevelandart.org/1992.118/1992.118_print.jpg",
+    "source": "https://www.clevelandart.org/art/1992.118",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "sha256": "9dd6e22f1b5312584fed28a381403c6bc375490ab1d17f36c020003920af071f",
+    "max_cm": 22.6,
+    "size_basis": "museum",
+    "features": [
+      "fine bumps"
+    ]
+  },
+  {
+    "group": "bell",
+    "title": "Buddhist Ritual Bell (1998.123)",
+    "url": "https://openaccess-cdn.clevelandart.org/1998.123/1998.123_print.jpg",
+    "source": "https://www.clevelandart.org/art/1998.123",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "sha256": "8958912aaeffd46a1abc9ccc254123aea205c520e54327efb9c7e84a15537841",
+    "max_cm": 17.8,
+    "size_basis": "museum"
+  },
+  {
+    "group": "bell",
+    "title": "Bell with Diamond-Shaped Insignia (1998.77.2)",
+    "url": "https://openaccess-cdn.clevelandart.org/1998.77.2/1998.77.2_print.jpg",
+    "source": "https://www.clevelandart.org/art/1998.77.2",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "sha256": "1faa006b628cec263ee31f3d564e2cff846d36958bbf267815091b7e5dbb524d",
+    "max_cm": 24.1,
+    "size_basis": "museum"
+  },
+  {
+    "group": "bell",
+    "title": "Turtle Bell Push (1966.473)",
+    "url": "https://openaccess-cdn.clevelandart.org/1966.473/1966.473_print.jpg",
+    "source": "https://www.clevelandart.org/art/1966.473",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "sha256": "7bc9b0ee13354f6cdf22f89339177616b8415fdce6993eeee7b191a08bc3ca7a",
+    "max_cm": 7.7,
+    "size_basis": "museum",
+    "features": [
+      "translucency"
+    ]
+  },
+  {
+    "group": "basket",
+    "title": "Jam (Varenye) Basket (1966.500.5)",
+    "url": "https://openaccess-cdn.clevelandart.org/1966.500.5/1966.500.5_print.jpg",
+    "source": "https://www.clevelandart.org/art/1966.500.5",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "sha256": "d9c9ba22a87c21755367e20448548c22f0c8893647f9dd15ae41c06d797865ba",
+    "max_cm": 11.8,
+    "size_basis": "museum"
+  },
+  {
+    "group": "basket",
+    "title": "Jar-shaped Basket (1917.466)",
+    "url": "https://openaccess-cdn.clevelandart.org/1917.466/1917.466_print.jpg",
+    "source": "https://www.clevelandart.org/art/1917.466",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "sha256": "c7e36d3c042c82a7360b30c2cf57dfc519a492bf3c57186e90a8a0b1e6259cb3",
+    "max_cm": 22.9,
+    "size_basis": "museum",
+    "features": [
+      "woven fibers"
+    ]
+  },
+  {
+    "group": "basket",
+    "title": "Jar-shaped Basket (1917.454)",
+    "url": "https://openaccess-cdn.clevelandart.org/1917.454/1917.454_print.jpg",
+    "source": "https://www.clevelandart.org/art/1917.454",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "sha256": "47f2ea5a179b623ca174edb5eb217d44819c20f261bd5d2e567c2ef11396f00e",
+    "max_cm": 18.5,
+    "size_basis": "museum",
+    "features": [
+      "woven fibers"
+    ]
+  },
+  {
+    "group": "basket",
+    "title": "Model Basket as Amulet (1978.90)",
+    "url": "https://openaccess-cdn.clevelandart.org/1978.90/1978.90_print.jpg",
+    "source": "https://www.clevelandart.org/art/1978.90",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "sha256": "9ddbd5ed48cc3b61672db84d4900e2648243669b9ea38878d282d4883ae0dfe1",
+    "max_cm": 1.5,
+    "size_basis": "museum"
+  },
+  {
+    "group": "wild bees",
+    "title": "Bombus citrinus, Male, Side, Cecil County, MD 2013-11-14-08.52.58 ZS PMax (14018610106).jpg",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/e/ea/Bombus_citrinus%2C_Male%2C_Side%2C_Cecil_County%2C_MD_2013-11-14-08.52.58_ZS_PMax_%2814018610106%29.jpg",
+    "source": "https://commons.wikimedia.org/wiki/File:Bombus_citrinus,_Male,_Side,_Cecil_County,_MD_2013-11-14-08.52.58_ZS_PMax_(14018610106).jpg",
+    "author": "USGS Bee Inventory and Monitoring Lab from Beltsville, Maryland, USA",
+    "license": "Public domain",
+    "sha256": "c7fd5c2ba5c82de6b64b7981347e5a52db8d47357201062a24a0abb79e3666df",
+    "size_basis": "estimate",
+    "max_cm": 3,
+    "features": [
+      "hairs",
+      "transparency"
+    ]
+  },
+  {
+    "group": "wild bees",
+    "title": "Bombus terrestris, f, face, Culverden, New Zealand 2017-05-26-17.50 (37170624282).jpg",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/9/9f/Bombus_terrestris%2C_f%2C_face%2C_Culverden%2C_New_Zealand_2017-05-26-17.50_%2837170624282%29.jpg",
+    "source": "https://commons.wikimedia.org/wiki/File:Bombus_terrestris,_f,_face,_Culverden,_New_Zealand_2017-05-26-17.50_(37170624282).jpg",
+    "author": "USGS Bee Inventory and Monitoring Lab from Beltsville, Maryland, USA",
+    "license": "Public domain",
+    "sha256": "1b7bcb5bd9d6543f3ae8d68f19f3d280a638eabb9b7168aee693c7ae18e588ce",
+    "size_basis": "estimate",
+    "max_cm": 3,
+    "features": [
+      "hairs"
+    ]
+  },
+  {
+    "group": "wild bees",
+    "title": "Anthophora plumipes, M, Head, N.A 2013-04-19-14.28.22 ZS PMax (8667378432).jpg",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/4/49/Anthophora_plumipes%2C_M%2C_Head%2C_N.A_2013-04-19-14.28.22_ZS_PMax_%288667378432%29.jpg",
+    "source": "https://commons.wikimedia.org/wiki/File:Anthophora_plumipes,_M,_Head,_N.A_2013-04-19-14.28.22_ZS_PMax_(8667378432).jpg",
+    "author": "Sam Droege from Beltsville, USA",
+    "license": "Public domain",
+    "sha256": "272747083c302dc06b74ef0f53df61050d77fe8286672139196e0a052e10f9e5",
+    "size_basis": "estimate",
+    "max_cm": 3,
+    "features": [
+      "hairs"
+    ]
+  },
+  {
+    "group": "wild bees",
+    "title": "Osmia lignaria, F, Side, Washington, DC 2013-11-13-09.29.58 ZS PMax (12330401803).jpg",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/d/d2/Osmia_lignaria%2C_F%2C_Side%2C_Washington%2C_DC_2013-11-13-09.29.58_ZS_PMax_%2812330401803%29.jpg",
+    "source": "https://commons.wikimedia.org/wiki/File:Osmia_lignaria,_F,_Side,_Washington,_DC_2013-11-13-09.29.58_ZS_PMax_(12330401803).jpg",
+    "author": "USGS Bee Inventory and Monitoring Lab from Beltsville, Maryland, USA",
+    "license": "Public domain",
+    "sha256": "01ca5d1d155e96d97ea38db25b941f6e397f3ded0741d4bb457433acedd414e1",
+    "size_basis": "estimate",
+    "max_cm": 3,
+    "features": [
+      "hairs",
+      "iridescence"
+    ]
+  },
+  {
+    "group": "iridescent glass",
+    "title": "Poppy Inkwell (2018.289)",
+    "url": "https://openaccess-cdn.clevelandart.org/2018.289/2018.289_print.jpg",
+    "source": "https://www.clevelandart.org/art/2018.289",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "max_cm": 10.5,
+    "sha256": "aa3d792e2a290d7638e6a6cbee10bfa57c516b961ea8a838069c03b61fb0d6dc",
+    "size_basis": "museum",
+    "features": [
+      "iridescence"
+    ]
+  },
+  {
+    "group": "iridescent glass",
+    "title": "Vase (1960.186)",
+    "url": "https://openaccess-cdn.clevelandart.org/1960.186/1960.186_print.jpg",
+    "source": "https://www.clevelandart.org/art/1960.186",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "max_cm": 16.5,
+    "sha256": "e32eec1357a403d16c3893fec70742b7859c1ab81d84d47356fa72022c69f6ac",
+    "size_basis": "museum",
+    "features": [
+      "iridescence"
+    ]
+  },
+  {
+    "group": "iridescent glass",
+    "title": "Covered Box (1970.127)",
+    "url": "https://openaccess-cdn.clevelandart.org/1970.127/1970.127_print.jpg",
+    "source": "https://www.clevelandart.org/art/1970.127",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "max_cm": 13.1,
+    "sha256": "11db6f496cde937817a91494609799378619cc0bdbd31b8990c7201fbdaca6ce",
+    "size_basis": "museum",
+    "features": [
+      "iridescence"
+    ]
+  },
+  {
+    "group": "iridescent glass",
+    "title": "Cypriot Vase (1997.300)",
+    "url": "https://openaccess-cdn.clevelandart.org/1997.300/1997.300_print.jpg",
+    "source": "https://www.clevelandart.org/art/1997.300",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "max_cm": 11.2,
+    "sha256": "a23c235500c715a29f78a67bafb55bf364540233d104da1b3fb2353bc46fa681",
+    "size_basis": "museum",
+    "features": [
+      "iridescence"
+    ]
+  },
+  {
+    "group": "transparent glass",
+    "title": "Wine Glass (1940.1082)",
+    "url": "https://openaccess-cdn.clevelandart.org/1940.1082/1940.1082_print.jpg",
+    "source": "https://www.clevelandart.org/art/1940.1082",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "max_cm": 18.0,
+    "sha256": "5406e7bf4f0b0f116ad6150c9b6159cda370ce0846776159ac03dc7d79a3975f",
+    "size_basis": "museum",
+    "features": [
+      "transparency"
+    ]
+  },
+  {
+    "group": "transparent glass",
+    "title": "Tall Beaker with Prunts (Stangenglas) (1991.15)",
+    "url": "https://openaccess-cdn.clevelandart.org/1991.15/1991.15_print.jpg",
+    "source": "https://www.clevelandart.org/art/1991.15",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "max_cm": 25.9,
+    "sha256": "c0ecdb2eb6c498e74cd1d3da2c1adbcc294fad5402ac08c2c32c5acef8ab8b51",
+    "size_basis": "museum",
+    "features": [
+      "transparency",
+      "fine bumps"
+    ]
+  },
+  {
+    "group": "transparent glass",
+    "title": "Goblet (Berkemeyer) (1991.16)",
+    "url": "https://openaccess-cdn.clevelandart.org/1991.16/1991.16_print.jpg",
+    "source": "https://www.clevelandart.org/art/1991.16",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "max_cm": 12.6,
+    "sha256": "94b405c7779064aca5569fcb667e833662747eb8997a6435f6e3c1491997fdc2",
+    "size_basis": "museum",
+    "features": [
+      "transparency"
+    ]
+  },
+  {
+    "group": "transparent glass",
+    "title": "Sugar Bowl (1951.108)",
+    "url": "https://openaccess-cdn.clevelandart.org/1951.108/1951.108_print.jpg",
+    "source": "https://www.clevelandart.org/art/1951.108",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "max_cm": 8.6,
+    "sha256": "893d791613cd54816267035e35570c047382e8d12419180dcf100cd6836f4ac1",
+    "size_basis": "museum",
+    "features": [
+      "transparency",
+      "reflections"
+    ]
+  },
+  {
+    "group": "ewer",
+    "title": "Ewer (1966.145)",
+    "url": "https://openaccess-cdn.clevelandart.org/1966.145/1966.145_print.jpg",
+    "source": "https://www.clevelandart.org/art/1966.145",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "max_cm": 22.5,
+    "sha256": "b70847f289ce021c0dcff1c7eafe3eaef36ab332fc87b44647bcfd84252a69ac",
+    "size_basis": "museum"
+  },
+  {
+    "group": "ewer",
+    "title": "Ewer with a Lion-shaped Spout (1948.220)",
+    "url": "https://openaccess-cdn.clevelandart.org/1948.220/1948.220_print.jpg",
+    "source": "https://www.clevelandart.org/art/1948.220",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "max_cm": 18.3,
+    "sha256": "c0d4e42758fd1f9ad1bc504533ebdc1b7dfe5fb7eb405c9f5674111b52a544db",
+    "size_basis": "museum"
+  },
+  {
+    "group": "ewer",
+    "title": "Ewer (aiguière) (1980.183)",
+    "url": "https://openaccess-cdn.clevelandart.org/1980.183/1980.183_print.jpg",
+    "source": "https://www.clevelandart.org/art/1980.183",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "sha256": "3ad0041d7d4a6293b03d19fd870172b25f3c21e929b3ab60df722d60fc1a2894",
+    "max_cm": 24.6,
+    "size_basis": "museum",
+    "features": [
+      "reflections"
+    ]
+  },
+  {
+    "group": "ewer",
+    "title": "Wine Ewer with Incised Bamboo Shoot Design (1928.179)",
+    "url": "https://openaccess-cdn.clevelandart.org/1928.179/1928.179_print.jpg",
+    "source": "https://www.clevelandart.org/art/1928.179",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "sha256": "6cde246cf9aa5143767832422e88f72f15b0d36d99afce0a670832b5c00b0306",
+    "max_cm": 18.2,
+    "size_basis": "museum"
+  },
+  {
+    "group": "box",
+    "title": "Box (1916.638)",
+    "url": "https://openaccess-cdn.clevelandart.org/1916.638/1916.638_print.jpg",
+    "source": "https://www.clevelandart.org/art/1916.638",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "sha256": "57f94c8da77f7a0512901c1cadd2191acec03e0fb5c3fed0eb6c087d1f575b37",
+    "max_cm": 6.1,
+    "size_basis": "museum"
+  },
+  {
+    "group": "box",
+    "title": "Box (1976.17)",
+    "url": "https://openaccess-cdn.clevelandart.org/1976.17/1976.17_print.jpg",
+    "source": "https://www.clevelandart.org/art/1976.17",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "sha256": "9190243c3bafdc940ce2decba860f23b4e4df2f26343b1a818bc95fbc909725a",
+    "max_cm": 18.0,
+    "size_basis": "museum",
+    "features": [
+      "reflections"
+    ]
+  },
+  {
+    "group": "box",
+    "title": "Reliquary Box (1976.71)",
+    "url": "https://openaccess-cdn.clevelandart.org/1976.71/1976.71_print.jpg",
+    "source": "https://www.clevelandart.org/art/1976.71",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "sha256": "dd5b0edad463517fa3c2cf525e2668216786fa7f077391736e8d92b6f5be2998",
+    "max_cm": 8.6,
+    "size_basis": "museum"
+  },
+  {
+    "group": "box",
+    "title": "Cosmetics Box with Chrysanthemums (1963.513)",
+    "url": "https://openaccess-cdn.clevelandart.org/1963.513/1963.513_print.jpg",
+    "source": "https://www.clevelandart.org/art/1963.513",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "sha256": "93478a877406151d728522283515ffa76c434616f4b6eedbd25e6c54dd7f80cd",
+    "max_cm": 29.0,
+    "size_basis": "museum"
+  },
+  {
+    "group": "buckle",
+    "title": "Buckle (1947.610)",
+    "url": "https://openaccess-cdn.clevelandart.org/1947.610/1947.610_print.jpg",
+    "source": "https://www.clevelandart.org/art/1947.610",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "max_cm": 8.6,
+    "sha256": "8dd4a1ae5f46fbfe72c4fafbd0cb84de1d1ee55b45ec005f6a7348885baafcd7",
+    "size_basis": "museum",
+    "features": [
+      "reflections",
+      "translucency"
+    ]
+  },
+  {
+    "group": "buckle",
+    "title": "Belt Buckle (2001.119)",
+    "url": "https://openaccess-cdn.clevelandart.org/2001.119/2001.119_print.jpg",
+    "source": "https://www.clevelandart.org/art/2001.119",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "max_cm": 13.2,
+    "sha256": "8d22f7eb3d4a27911714d82c622591a89349319ebfddf8ee12b5fab5369b1f24",
+    "size_basis": "museum"
+  },
+  {
+    "group": "buckle",
+    "title": "Belt Buckle (1917.1023)",
+    "url": "https://openaccess-cdn.clevelandart.org/1917.1023/1917.1023_print.jpg",
+    "source": "https://www.clevelandart.org/art/1917.1023",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "max_cm": 5.0,
+    "sha256": "b954bfe2f34d0421fe79361ed2c9a04e564a90877de00b9a3e14c0a9bd142ede",
+    "size_basis": "museum"
+  },
+  {
+    "group": "buckle",
+    "title": "Belt Buckle (1919.1009.a)",
+    "url": "https://openaccess-cdn.clevelandart.org/1919.1009.a/1919.1009.a_print.jpg",
+    "source": "https://www.clevelandart.org/art/1919.1009.a",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "max_cm": 10.2,
+    "sha256": "2a5a5cb3e414105837e2f3c015dc34979dfaebada24f53e16e311019a5a6970c",
+    "size_basis": "museum"
+  },
+  {
+    "group": "pendant",
+    "title": "Crocodile Pendant (1990.160)",
+    "url": "https://openaccess-cdn.clevelandart.org/1990.160/1990.160_print.jpg",
+    "source": "https://www.clevelandart.org/art/1990.160",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "max_cm": 6.5,
+    "sha256": "64b816158e9b05f75a1a30bcda4012354038b841e9a433122768663456891c3b",
+    "size_basis": "museum"
+  },
+  {
+    "group": "pendant",
+    "title": "Pendant with the Virgin and Child (1926.428)",
+    "url": "https://openaccess-cdn.clevelandart.org/1926.428/1926.428_print.jpg",
+    "source": "https://www.clevelandart.org/art/1926.428",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "max_cm": 19.8,
+    "sha256": "6a47f398e13160a9a480ae3f6f6d1589553ba43ab87e5462f356511a449c9ad0",
+    "size_basis": "museum"
+  },
+  {
+    "group": "pendant",
+    "title": "Octagonal Pendant (1994.98.1)",
+    "url": "https://openaccess-cdn.clevelandart.org/1994.98.1/1994.98.1_print.jpg",
+    "source": "https://www.clevelandart.org/art/1994.98.1",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "max_cm": 9.7,
+    "sha256": "68c76c15f190a745061dcf6ea3d3aabb288aac476cb68cd4d751fc56fc707ffe",
+    "size_basis": "museum"
+  },
+  {
+    "group": "pendant",
+    "title": "Pendant: Face (1954.602)",
+    "url": "https://openaccess-cdn.clevelandart.org/1954.602/1954.602_print.jpg",
+    "source": "https://www.clevelandart.org/art/1954.602",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "max_cm": 7.6,
+    "sha256": "e6393ebcf7eb6b6a8afba633354707ba415eb1238d3348b0392dfa38cf912e04",
+    "size_basis": "museum"
+  },
+  {
+    "group": "carved gemstones",
+    "title": "Comma-shaped Jade (1917.1057)",
+    "url": "https://openaccess-cdn.clevelandart.org/1917.1057/1917.1057_print.jpg",
+    "source": "https://www.clevelandart.org/art/1917.1057",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "max_cm": 8.3,
+    "sha256": "e5698aca346e0475f76c18b979e48591e2fcde6253be5f9ecd405b8402f87064",
+    "size_basis": "museum",
+    "features": [
+      "subsurface scattering"
+    ]
+  },
+  {
+    "group": "carved gemstones",
+    "title": "Comma-shaped Jade (1917.1060)",
+    "url": "https://openaccess-cdn.clevelandart.org/1917.1060/1917.1060_print.jpg",
+    "source": "https://www.clevelandart.org/art/1917.1060",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "max_cm": 6.6,
+    "sha256": "3cb47a6698326db4488b3567d69e6776968373d9d8de26568afab7fb027cc562",
+    "size_basis": "museum",
+    "features": [
+      "subsurface scattering"
+    ]
+  },
+  {
+    "group": "carved gemstones",
+    "title": "Peaches and Bats (2006.141)",
+    "url": "https://openaccess-cdn.clevelandart.org/2006.141/2006.141_print.jpg",
+    "source": "https://www.clevelandart.org/art/2006.141",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "max_cm": 13.5,
+    "sha256": "822dbedee67b81fd757b5f1f481f3bb66d4d34c2ceccd18a29835177425e11c4",
+    "size_basis": "museum",
+    "features": [
+      "subsurface scattering"
+    ]
+  },
+  {
+    "group": "carved gemstones",
+    "title": "Elephant (1966.452)",
+    "url": "https://openaccess-cdn.clevelandart.org/1966.452/1966.452_print.jpg",
+    "source": "https://www.clevelandart.org/art/1966.452",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "max_cm": 2.3,
+    "sha256": "aff6011dfcdb3635feb161342c4a3c3ab03bcc3d811b2b5208f6cf2e7a1cbdca",
+    "size_basis": "museum",
+    "features": [
+      "iridescence",
+      "translucency"
+    ]
+  },
+  {
+    "group": "seal",
+    "title": "Seal with Two-Horned Bull and Inscription (1973.160)",
+    "url": "https://openaccess-cdn.clevelandart.org/1973.160/1973.160_print.jpg",
+    "source": "https://www.clevelandart.org/art/1973.160",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "max_cm": 3.2,
+    "sha256": "eaf45beeb6b3e4b33b076eaf0e8591c31a04bcffc5680e9529d942f8131620aa",
+    "size_basis": "museum"
+  },
+  {
+    "group": "seal",
+    "title": "Seal (1917.1043)",
+    "url": "https://openaccess-cdn.clevelandart.org/1917.1043/1917.1043_print.jpg",
+    "source": "https://www.clevelandart.org/art/1917.1043",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "max_cm": 2.8,
+    "sha256": "f5ff29ec49813c10b06d05adb80162634368d54a2c7c23f6f675a2d0a7a47e63",
+    "size_basis": "museum",
+    "features": [
+      "fine texture"
+    ]
+  },
+  {
+    "group": "seal",
+    "title": "Seal (1917.1048)",
+    "url": "https://openaccess-cdn.clevelandart.org/1917.1048/1917.1048_print.jpg",
+    "source": "https://www.clevelandart.org/art/1917.1048",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "max_cm": 2.1,
+    "sha256": "b9a989f49f20c8d7a7035ae1169938af3f10cd8bb7da440551c9734efd1fff01",
+    "size_basis": "museum"
+  },
+  {
+    "group": "seal",
+    "title": "Seal with Unicorn and Inscription (1973.161)",
+    "url": "https://openaccess-cdn.clevelandart.org/1973.161/1973.161_print.jpg",
+    "source": "https://www.clevelandart.org/art/1973.161",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "max_cm": 3.6,
+    "sha256": "e05812679005157b66443a3e8f0007a491df43bd7502e37d5b256f7570d021f4",
+    "size_basis": "museum"
+  },
+  {
+    "group": "bead",
+    "title": "Bead (1917.1055)",
+    "url": "https://openaccess-cdn.clevelandart.org/1917.1055/1917.1055_print.jpg",
+    "source": "https://www.clevelandart.org/art/1917.1055",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "max_cm": 3.7,
+    "sha256": "3f8ef58ba1ecfbd812e0b95b226c8d8d58e82ecff2346b9ef7f60d78062b37ac",
+    "size_basis": "museum"
+  },
+  {
+    "group": "bead",
+    "title": "Bar Bead (1950.377)",
+    "url": "https://openaccess-cdn.clevelandart.org/1950.377/1950.377_print.jpg",
+    "source": "https://www.clevelandart.org/art/1950.377",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "max_cm": 14.8,
+    "sha256": "2b36f564fcdd8fed32c0045c3a28179fe80afa30a1a6bcc70eda94d8ef4c8b9b",
+    "size_basis": "museum"
+  },
+  {
+    "group": "bead",
+    "title": "Necklace Bead (1973.66.3)",
+    "url": "https://openaccess-cdn.clevelandart.org/1973.66.3/1973.66.3_print.jpg",
+    "source": "https://www.clevelandart.org/art/1973.66.3",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "max_cm": 5.7,
+    "sha256": "3389b53822f6dd344d38e3ef0fd3983150e6f815515290bcf4b9bf2bc70ee0ee",
+    "size_basis": "museum",
+    "features": [
+      "fine bumps"
+    ]
+  },
+  {
+    "group": "bead",
+    "title": "Necklace Figurine Bead (1954.794.d)",
+    "url": "https://openaccess-cdn.clevelandart.org/1954.794.d/1954.794.d_print.jpg",
+    "source": "https://www.clevelandart.org/art/1954.794.d",
+    "author": "Cleveland Museum of Art",
+    "license": "CC0",
+    "max_cm": 3.4,
+    "sha256": "aa947c4d07fd12f6da6df9241adb1479302f719117fc4a6073962469fd4228b8",
+    "size_basis": "museum"
+  },
+  {
+    "group": "apples",
+    "title": "Apple (1).jpg",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/b/b1/Apple_%281%29.jpg",
+    "source": "https://commons.wikimedia.org/wiki/File:Apple_(1).jpg",
+    "author": "Renee Comet (Photographer)",
+    "license": "Public domain",
+    "sha256": "83f483b79411cee99193407c41deed25516836793a895bad35be2e2de47b93ca",
+    "size_basis": "estimate",
+    "max_cm": 12
+  },
+  {
+    "group": "apples",
+    "title": "Apple-001.jpg",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/7/7e/Apple-001.jpg",
+    "source": "https://commons.wikimedia.org/wiki/File:Apple-001.jpg",
+    "author": "Amada44",
+    "license": "Public domain",
+    "sha256": "34750316408e4e1fddd42d0b326d2dd499a2cc363cdaa677c66b40d58ee17503",
+    "size_basis": "estimate",
+    "max_cm": 12
+  },
+  {
+    "group": "apples",
+    "title": "Honeycrisp-Apple.jpg",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/0/07/Honeycrisp-Apple.jpg",
+    "source": "https://commons.wikimedia.org/wiki/File:Honeycrisp-Apple.jpg",
+    "author": "Evan-Amos",
+    "license": "CC0",
+    "sha256": "cea946e014439186f69019f420148842e7441c090be450f4fe2288b519e4c40b",
+    "size_basis": "estimate",
+    "max_cm": 12
+  },
+  {
+    "group": "apples",
+    "title": "Apple-002.jpg",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/3/34/Apple-002.jpg",
+    "source": "https://commons.wikimedia.org/wiki/File:Apple-002.jpg",
+    "author": "Amada44",
+    "license": "Public domain",
+    "sha256": "48841a24c73dc917969427e861a5f924eb04930487c3585b82a279dfd18e1692",
+    "size_basis": "estimate",
+    "max_cm": 12
+  },
+  {
+    "group": "lepidoptera",
+    "title": "Abraxas grossulariata, SLU.JPG",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/5/51/Abraxas_grossulariata%2C_SLU.JPG",
+    "source": "https://commons.wikimedia.org/wiki/File:Abraxas_grossulariata,_SLU.JPG",
+    "author": "Vítězslav Maňák (SLU)",
+    "license": "CC BY-SA 3.0",
+    "sha256": "3bf9126636bdbda0927f102421d27f743cda297e7452858a85994a1241c54501",
+    "license_url": "https://creativecommons.org/licenses/by-sa/3.0/",
+    "size_basis": "estimate",
+    "max_cm": 15,
+    "features": [
+      "fine texture",
+      "hairs"
+    ]
+  },
+  {
+    "group": "lepidoptera",
+    "title": "Achaea echo, imago, Pretoria, a.jpg",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/4/45/Achaea_echo%2C_imago%2C_Pretoria%2C_a.jpg",
+    "source": "https://commons.wikimedia.org/wiki/File:Achaea_echo,_imago,_Pretoria,_a.jpg",
+    "author": "JMK",
+    "license": "CC BY-SA 4.0",
+    "sha256": "8adc85d374978662bd71df62ca87333a257f98c1ea40bcdb56a27617ede18266",
+    "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+    "size_basis": "estimate",
+    "max_cm": 15
+  },
+  {
+    "group": "lepidoptera",
+    "title": "Abrostola tripartita SLU.JPG",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/3/3d/Abrostola_tripartita_SLU.JPG",
+    "source": "https://commons.wikimedia.org/wiki/File:Abrostola_tripartita_SLU.JPG",
+    "author": "Vítězslav Maňák (SLU)",
+    "license": "CC BY-SA 3.0",
+    "sha256": "933c34143a28b696dc2c349774cb69c8e450d096fe2fd0916e040317f2d4ed4f",
+    "license_url": "https://creativecommons.org/licenses/by-sa/3.0/",
+    "size_basis": "estimate",
+    "max_cm": 15,
+    "features": [
+      "hairs"
+    ]
+  },
+  {
+    "group": "lepidoptera",
+    "title": "Acherontia atropos MHNT dos.jpg",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/8/81/Acherontia_atropos_MHNT_dos.jpg",
+    "source": "https://commons.wikimedia.org/wiki/File:Acherontia_atropos_MHNT_dos.jpg",
+    "author": "Didier Descouens",
+    "license": "CC BY-SA 4.0",
+    "sha256": "792fc0cd2f9a2b3b96716318de038fd431f3aa7b97c4f4499d6f824d4ce08c9a",
+    "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+    "size_basis": "estimate",
+    "max_cm": 15
+  },
+  {
+    "group": "crustaceans",
+    "title": "Carcinus maenas white background.jpg",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/0/0b/Carcinus_maenas_white_background.jpg",
+    "source": "https://commons.wikimedia.org/wiki/File:Carcinus_maenas_white_background.jpg",
+    "author": "Lycaon",
+    "license": "CC BY-SA 3.0",
+    "sha256": "acda9a8e2104636c5e2891242494fcd08b36cd2d9beb11a1a10c270e4a093da7",
+    "license_url": "https://creativecommons.org/licenses/by-sa/3.0/",
+    "size_basis": "estimate",
+    "max_cm": 20,
+    "features": [
+      "fine bumps"
+    ]
+  },
+  {
+    "group": "crustaceans",
+    "title": "Charybdis japonica.jpg",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/e/ed/Charybdis_japonica.jpg",
+    "source": "https://commons.wikimedia.org/wiki/File:Charybdis_japonica.jpg",
+    "author": "Anonymous Powered",
+    "license": "CC BY-SA 3.0",
+    "sha256": "842ff7bbb91cd5d100dd26267c02d49633d04c21407aa957027628aa7d9abb81",
+    "license_url": "https://creativecommons.org/licenses/by-sa/3.0/",
+    "size_basis": "estimate",
+    "max_cm": 20,
+    "features": [
+      "fine texture"
+    ]
+  },
+  {
+    "group": "crustaceans",
+    "title": "Fallicambarus houstonensis 280211821.jpg",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/c/ca/Fallicambarus_houstonensis_280211821.jpg",
+    "source": "https://commons.wikimedia.org/wiki/File:Fallicambarus_houstonensis_280211821.jpg",
+    "author": "Mila Turov",
+    "license": "CC BY 4.0",
+    "sha256": "0281aa5b3037c5ed50df76102c89e0ab77a62760118161bec01dcbeba1ed7b83",
+    "license_url": "https://creativecommons.org/licenses/by/4.0/",
+    "size_basis": "estimate",
+    "max_cm": 20
+  },
+  {
+    "group": "crustaceans",
+    "title": "Geothelphusa dehaani.IMG 6491.jpg",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/1/1f/Geothelphusa_dehaani.IMG_6491.jpg",
+    "source": "https://commons.wikimedia.org/wiki/File:Geothelphusa_dehaani.IMG_6491.jpg",
+    "author": "Yasunori Koide",
+    "license": "CC BY-SA 4.0",
+    "sha256": "86135f034d529269fb0ac27bd549d934130e215f69c643d09fb9eb2441cac70b",
+    "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+    "size_basis": "estimate",
+    "max_cm": 20
+  },
+  {
+    "group": "chocolate",
+    "title": "3-Musketeers-Truffle-Crisp-Bar.jpg",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/1/1e/3-Musketeers-Truffle-Crisp-Bar.jpg",
+    "source": "https://commons.wikimedia.org/wiki/File:3-Musketeers-Truffle-Crisp-Bar.jpg",
+    "author": "Evan-Amos",
+    "license": "Public domain",
+    "sha256": "8d68e87fe524bd5a9ebed61eb88c9a93a5e08ef04776350d425200ef6a1a2304",
+    "size_basis": "estimate",
+    "max_cm": 15
+  },
+  {
+    "group": "chocolate",
+    "title": "Aero-Caramel-Split.jpg",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/d/d0/Aero-Caramel-Split.jpg",
+    "source": "https://commons.wikimedia.org/wiki/File:Aero-Caramel-Split.jpg",
+    "author": "Evan-Amos",
+    "license": "CC0",
+    "sha256": "04d3593248121c539233e1a0abb5ab67493d67b7a8e98fdf006c368e8a4b63fc",
+    "size_basis": "estimate",
+    "max_cm": 15
+  },
+  {
+    "group": "chocolate",
+    "title": "Andes-Mints.jpg",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/b/b1/Andes-Mints.jpg",
+    "source": "https://commons.wikimedia.org/wiki/File:Andes-Mints.jpg",
+    "author": "Evan-Amos",
+    "license": "Public domain",
+    "sha256": "15ee3c54769a6c2c9352073e1f9bd3283b1b49a464802cf3f5433df08a0f320e",
+    "size_basis": "estimate",
+    "max_cm": 15
+  },
+  {
+    "group": "chocolate",
+    "title": "Cadbury-Caramel-Egg-Whole-&-Split.jpg",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/7/7b/Cadbury-Caramel-Egg-Whole-%26-Split.jpg",
+    "source": "https://commons.wikimedia.org/wiki/File:Cadbury-Caramel-Egg-Whole-%26-Split.jpg",
+    "author": "Evan-Amos",
+    "license": "CC0",
+    "sha256": "f5f68a8adb3bca9e005d2c26eae658c721e93edeaaba3721f393ddd684f2e98a",
+    "size_basis": "estimate",
+    "max_cm": 15
+  },
+  {
+    "group": "citrus fruits",
+    "title": "Citrus sinensis.jpg",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/4/42/Citrus_sinensis.jpg",
+    "source": "https://commons.wikimedia.org/wiki/File:Citrus_sinensis.jpg",
+    "author": "Neutrality",
+    "license": "Public domain",
+    "sha256": "0ac43c5199f0e75968c95d5b09fc07a1c0598bc9b19a913d010c1139c6cd666c",
+    "size_basis": "estimate",
+    "max_cm": 18,
+    "features": [
+      "fine bumps",
+      "subsurface scattering"
+    ]
+  },
+  {
+    "group": "citrus fruits",
+    "title": "Grapefruit-Whole-&-Split.jpg",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/f/fe/Grapefruit-Whole-%26-Split.jpg",
+    "source": "https://commons.wikimedia.org/wiki/File:Grapefruit-Whole-%26-Split.jpg",
+    "author": "Evan-Amos",
+    "license": "Public domain",
+    "sha256": "c06202e0a4cc4c0bfbdab4b726f3c78a74bb1900de0a6894da140f20e539298e",
+    "size_basis": "estimate",
+    "max_cm": 18,
+    "features": [
+      "fine bumps",
+      "subsurface scattering"
+    ]
+  },
+  {
+    "group": "citrus fruits",
+    "title": "Kaffir lime.jpg",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/b/b8/Kaffir_lime.jpg",
+    "source": "https://commons.wikimedia.org/wiki/File:Kaffir_lime.jpg",
+    "author": "Jiafei Slay Queen",
+    "license": "CC0",
+    "sha256": "c895b8e09e14f3f0e658549195b9958ef4538b6a6809f218aa94513a0a7f2202",
+    "size_basis": "estimate",
+    "max_cm": 18,
+    "features": [
+      "fine bumps",
+      "subsurface scattering"
+    ]
+  },
+  {
+    "group": "citrus fruits",
+    "title": "Lemon with white background.jpg",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/6/6f/Lemon_with_white_background.jpg",
+    "source": "https://commons.wikimedia.org/wiki/File:Lemon_with_white_background.jpg",
+    "author": "Bordercolliez",
+    "license": "CC0",
+    "sha256": "f6d68545d6ff27337fc74a2f300d232178879c094ff7008e4926c65a76c1ff90",
+    "size_basis": "estimate",
+    "max_cm": 18,
+    "features": [
+      "fine bumps"
+    ]
+  },
+  {
+    "group": "strawberries",
+    "title": "A strawberry with achene.jpg",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/0/0a/A_strawberry_with_achene.jpg",
+    "source": "https://commons.wikimedia.org/wiki/File:A_strawberry_with_achene.jpg",
+    "author": "Renee Comet (Photographer)",
+    "license": "Public domain",
+    "sha256": "eb8efe975a7a905a62141d9fba1e58f3a68942306316a3b7cf2a08775af47313",
+    "size_basis": "estimate",
+    "max_cm": 10,
+    "features": [
+      "fine texture"
+    ]
+  },
+  {
+    "group": "strawberries",
+    "title": "Food Portions (Team Nutrition) (20210902-FNS-UNC-0004).jpg",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/6/6b/Food_Portions_%28Team_Nutrition%29_%2820210902-FNS-UNC-0004%29.jpg",
+    "source": "https://commons.wikimedia.org/wiki/File:Food_Portions_(Team_Nutrition)_(20210902-FNS-UNC-0004).jpg",
+    "author": "USDAgov",
+    "license": "Public domain",
+    "sha256": "6c8179ba6897b0a02c55157eea4dc966e787d946dbf3584dd4e1b4269161f245",
+    "size_basis": "estimate",
+    "max_cm": 10
+  },
+  {
+    "group": "strawberries",
+    "title": "Strawberries-1239306.jpg",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/1/14/Strawberries-1239306.jpg",
+    "source": "https://commons.wikimedia.org/wiki/File:Strawberries-1239306.jpg",
+    "author": "Robert Owen-Wahl (Meditations)",
+    "license": "CC0",
+    "sha256": "383a405efd08e5078cf1b59a0f21a4e1b5c78c5fc9540d34ae58a5cb427b298e",
+    "size_basis": "estimate",
+    "max_cm": 10,
+    "features": [
+      "subsurface scattering"
+    ]
+  },
+  {
+    "group": "strawberries",
+    "title": "Erdbeere (13904891435).jpg",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/f/fa/Erdbeere_%2813904891435%29.jpg",
+    "source": "https://commons.wikimedia.org/wiki/File:Erdbeere_(13904891435).jpg",
+    "author": "Tim Reckmann from Hamm, Deutschland",
+    "license": "CC BY 2.0",
+    "sha256": "934bea889d2117891c324d88e0107a54f81fd8841c3f7028bd4f39d6ba5b7000",
+    "license_url": "https://creativecommons.org/licenses/by/2.0/",
+    "size_basis": "estimate",
+    "max_cm": 10,
+    "features": [
+      "fine texture"
+    ]
+  },
+  {
+    "group": "flowers",
+    "title": "Camelia white and pink.JPG",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/d/da/Camelia_white_and_pink.JPG",
+    "source": "https://commons.wikimedia.org/wiki/File:Camelia_white_and_pink.JPG",
+    "author": "Fugitive colour",
+    "license": "CC BY-SA 3.0",
+    "sha256": "2a93642372df86eae910f796df5574f1c34bdc552bf47557efb01740366d851c",
+    "license_url": "https://creativecommons.org/licenses/by-sa/3.0/",
+    "size_basis": "estimate",
+    "max_cm": 25,
+    "features": [
+      "subsurface scattering"
+    ]
+  },
+  {
+    "group": "flowers",
+    "title": "Cymbidium miss taipe orchids.JPG",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/9/91/Cymbidium_miss_taipe_orchids.JPG",
+    "source": "https://commons.wikimedia.org/wiki/File:Cymbidium_miss_taipe_orchids.JPG",
+    "author": "Fugitive colour",
+    "license": "CC BY-SA 3.0",
+    "sha256": "28ec38b325e9512787b74fa74d9a0ccbdcaeea45d310406862883453cd2f3b96",
+    "license_url": "https://creativecommons.org/licenses/by-sa/3.0/",
+    "size_basis": "estimate",
+    "max_cm": 25,
+    "features": [
+      "translucency"
+    ]
+  },
+  {
+    "group": "flowers",
+    "title": "Dahlia on white Background.jpg",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/4/45/Dahlia_on_white_Background.jpg",
+    "source": "https://commons.wikimedia.org/wiki/File:Dahlia_on_white_Background.jpg",
+    "author": "Amada44",
+    "license": "CC BY-SA 4.0",
+    "sha256": "da50c3c79f252ce3f5b8d423935fdef53028fa19d2aa97794f4bb3c2ca1da665",
+    "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+    "size_basis": "estimate",
+    "max_cm": 25,
+    "features": [
+      "subsurface scattering"
+    ]
+  },
+  {
+    "group": "flowers",
+    "title": "Aster flower head (54914780595).jpg",
+    "url": "https://upload.wikimedia.org/wikipedia/commons/0/07/Aster_flower_head_%2854914780595%29.jpg",
+    "source": "https://commons.wikimedia.org/wiki/File:Aster_flower_head_(54914780595).jpg",
+    "author": "AS Photography from Poland",
+    "license": "CC BY 4.0",
+    "sha256": "c16f84a115e592646a41cb3d3fde4ee0710c0f26cf0fa4626a8d00465d6d6541",
+    "license_url": "https://creativecommons.org/licenses/by/4.0/",
+    "size_basis": "estimate",
+    "max_cm": 25,
+    "features": [
+      "fine texture"
+    ]
+  }
+]

@@ -57,13 +57,19 @@ uv run --project bokehforge --frozen python research/experiments/splat-generatio
 
 Each numbered directory contains one standalone `source.ply`, its receipt,
 and the calibrated review cameras. The runner stops on a generation failure.
-For a blind review, give one fresh reviewer the rubric and the ten PLY paths in
-numeric order. Keep trial names out of the paths. The grading helper includes
-a pinned diagnostic photograph and a native-pixel photographic crop for each
-fixed prompt. It caches the photographs in the grading data directory. The
-generator has no dependency on the photographs. The minimum of the ten valid
-scores is the trial score.
-If the reviewer returns `-1`, obtain the missing evidence and submit the same
-PLY again. An incomplete measurement cannot replace the installed generator.
+Give an independent grader the [asset rubric](../../../bokehforge/docs/research/synth-asset-grading.md)
+and ten PLY paths in numeric order. Keep trial names out of the paths.
+The grader locks all ten technical assessments, then follows the
+[blind trial protocol](../../../bokehforge/docs/research/synth-asset-grading.md#one-blind-trial-per-candidate).
+Only the grader that reserves a new trial spawns a fresh nested selector.
+It sends the fixed selector instructions and the anonymous directory path
+from the index. The selector may use only the image viewer on A–J there.
+Concurrent graders wait for the same result. The grader returns ten
+[final scores](../../../bokehforge/docs/research/synth-asset-grading.md#final-score)
+in input order. Take their minimum only if all ten grades are complete.
+
+For `-1` due to missing technical evidence, obtain that evidence and submit
+the same PLY again. Never repeat a failed blind trial. An incomplete
+measurement cannot replace the installed generator.
 
 [Fixed prompts and seeds](macro-cases.json) · [Asset grading rubric](../../../bokehforge/docs/research/synth-asset-grading.md) · [Measured results](macro-results.md)
