@@ -18,10 +18,11 @@ and windows.
    into the viewer. Folder imports skip subfolders and exports recognized by
    this browser profile. Use **Import bracket folders…** to load subfolders
    as separate stacks. A folder opens a separate bracket if the current tab has work. Pick or drop an image directly to include it even if
-   you exported it earlier. The empty viewer shows a gallery of sample focus stacks
-   with a photo, frame count, and resolution for each. Select a card to
-   download the frames and open the stack in capture order. To open another
-   sample while working on a project, choose **File → Open samples…**.
+   you exported it earlier. The [empty tab gallery](desktop.md#open-a-recent-project-or-sample)
+   starts with a split tile for opening files or a folder. Scroll past recent
+   projects and folders to find sample stacks marked with a sparkle.
+   Select a sample to download its frames in capture order, or choose
+   **File → Open samples…** while working on a project.
 2. In the **Stack** inspector, leave **Parfait** selected for focus stacking or
    choose **Exposure fusion** for an exposure bracket. **Align images** and
    **Crop to alignment margins** are checked by default. Clear the crop
@@ -71,8 +72,12 @@ the other. Open **Source files** to include, exclude, remove, or reorder
 selected frames. The filmstrip marks exclusions and counts the included
 frames. On a narrow screen, select **Done** to return from the file list.
 
-Use **Settings** to change the theme or accent. **File → Recent folders** can
-reopen a folder when the browser supports persistent directory handles and grants access.
+Use **Settings** to change the theme or accent. The gallery can remember
+folders and project files when the browser provides a persistent file or
+folder handle. You may need to grant access again. Projects saved through
+Downloads have no such handle. Use **File → Open project…** to select them.
+**File → Recent folders → Clear recent history** clears the shortcuts in
+this browser profile.
 
 Use **File → Save project…** to keep your settings and edits with references
 to your photos. The browser remembers its own imported files and finished

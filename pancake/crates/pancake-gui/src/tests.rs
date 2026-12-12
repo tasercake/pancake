@@ -1462,3 +1462,33 @@ fn brush_cursor_span(pixels: &[Rgb8Pixel], x: usize, y: usize) -> Result<usize, 
         .ok_or("Missing brush outline.")?;
     Ok(right.saturating_sub(left).saturating_add(1))
 }
+
+/// A large profile must never instantiate the whole history on the event thread.
+/// # Errors
+/// Returns a missing binding or unbounded viewport request.
+#[test]
+fn welcome_requests_only_nearby_cards() -> Result<(), Box<dyn Error>> {
+    run_offscreen_test(|| {
+        let adapter = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Offscreen(Rc::downgrade(&adapter), None)))?;
+        let workspace = super::create_workspace()?;
+        let requested = Rc::new(Cell::new(None));
+        let observed = Rc::clone(&requested);
+        workspace.set_callback("request-recents", move |args| {
+            if let [Value::Number(start), Value::Number(end)] = args {
+                observed.set(Some((*start, *end)));
+            }
+            Value::Void
+        })?;
+        workspace.set_property("recent-count", 100_000_i32.into())?;
+        workspace.show()?;
+        slint::platform::update_timers_and_animations();
+        let _shown = render(&adapter)?;
+        slint::platform::update_timers_and_animations();
+        if !matches!(requested.get(), Some((0.0_f64, end)) if end > 0.0_f64 && end < 50.0_f64) {
+            return Err(format!("Unexpected welcome band {:?}", requested.get()).into());
+        }
+        workspace.hide()?;
+        Ok(())
+    })
+}

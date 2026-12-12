@@ -115,7 +115,7 @@ and `CF-Cache-Status: HIT` on a warm edge. [Cloudflare Pages caching](https://de
 
 ## Publish browser samples
 
-The browser opens the [sample catalog](https://pancake-demos.penukonda.me/pancake/v1/catalog.json)
+The desktop and browser apps open the [sample catalog](https://pancake-demos.penukonda.me/pancake/v1/catalog.json)
 from a dedicated public R2 bucket. The browser entry point names the catalog
 URL and allows its hostname in the content security policy. The bucket and
 hostname are managed by the [infrastructure workflow](#manage-browser-infrastructure)

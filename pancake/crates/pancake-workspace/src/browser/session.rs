@@ -174,6 +174,26 @@ enum Event {
     Recent {
         /// Display titles for the accessible recent handles.
         folders: Vec<String>,
+        /// Total number of reopenable folders and projects.
+        count: i32,
+    },
+    /// A bounded slice of browser-local history.
+    RecentPage {
+        /// Position of the first row in the complete history.
+        start: usize,
+        /// Only cards around the viewport.
+        entries: Vec<crate::gallery::Entry>,
+    },
+    /// A browser-local project or source thumbnail.
+    RecentCover {
+        /// Stable history key.
+        id: String,
+        /// Local position within the band.
+        index: usize,
+        /// Thumbnail width.
+        width: u32,
+        /// Thumbnail height.
+        height: u32,
     },
     /// Filmstrip raster from the worker.
     Thumbnail {
@@ -322,6 +342,18 @@ impl Session {
         ("retry-samples", samples::retry),
         ("load-sample", samples::load),
         ("close-samples", samples::close),
+        ("request-recents", |s, _, args| {
+            send(
+                &s.host,
+                &json!({"type":"recent-page", "start":ordinal(args.first())?, "end":ordinal(args.get(1))?}),
+            )
+        }),
+        ("open-history", |s, window, args| {
+            let [Value::String(id)] = args else {
+                return Err("Choose a recent project.".into());
+            };
+            s.open(window, "open-history", Some(id.parse()?))
+        }),
         ("open-recent", |s, w, args| {
             s.open(w, "open-folder", Some(ordinal(args.first())?))
         }),
@@ -530,11 +562,29 @@ impl Session {
             | Event::StackProjectSaved { .. }) => {
                 self.receive_project_event(window, event)?;
             }
-            Event::Recent { folders } => view::names(
+            Event::RecentPage { start, entries } => {
+                crate::gallery::recents(window, start, entries)?;
+            }
+            Event::RecentCover {
+                index,
+                id,
+                width,
+                height,
+            } => crate::gallery::cover(
                 window,
-                "recent-folders",
-                folders.into_iter().map(SharedString::from).collect(),
+                "recent-options",
+                index,
+                &id,
+                super::previews::rgba(pixels, width, height)?,
             )?,
+            Event::Recent { folders, count } => {
+                window.set_property("recent-count", count.into())?;
+                view::names(
+                    window,
+                    "recent-folders",
+                    folders.into_iter().map(SharedString::from).collect(),
+                )?;
+            }
             Event::Thumbnail { id, sample } => {
                 self.receive_thumbnail(id, Some((pixels, sample)))?;
             }
@@ -631,10 +681,12 @@ impl Session {
                 projects::write_failed(self, window, write, &message)
             }
             Event::StackProjectFile { state } => {
+                Self::finish_picker(window)?;
                 window.set_property("retouch-busy", false.into())?;
                 projects::open_file(self, window, &state)
             }
             Event::OpenEditTab { name } => {
+                Self::finish_picker(window)?;
                 window.set_property("retouch-busy", false.into())?;
                 let document = projects::open_editor(self, window, &name)?;
                 send(
@@ -997,7 +1049,7 @@ impl Session {
             if let Some(source) = self.sources.get(row) {
                 send(
                     &self.host,
-                    &json!({ "type": "thumbnail", "id": source.id, "file": source.id }),
+                    &json!({ "type": "thumbnail", "id": source.id, "file": source.id, "first": row == 0 }),
                 )?;
             }
         }

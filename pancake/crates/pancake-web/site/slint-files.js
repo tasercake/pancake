@@ -1,6 +1,6 @@
 import contract from "./workspace.json" with { type: "json" };
 import {
-    filesFromDrop, filesInFolders, loadFolders, openFolderHistory, plainFiles, rememberExport, saveFolders, skipExports,
+    filesFromDrop, filesInFolders, recentHistory, plainFiles, rememberExport, skipExports,
 } from "./local-files.js";
 import { downloadSample, readSampleCatalog, readSampleCover } from "./sample-catalog.js";
 
@@ -17,53 +17,55 @@ export function mountFiles(root, receive) {
     const records = new Map();
     const retouchSources = new Map();
     let nextId = 0;
-    let recent = [];
+    const history = recentHistory(receive);
+    const stackSources = new Map();
+    const sessionCovers = new Map();
     let folderMode = "files";
     let stackDatabase;
     let stackWrites = Promise.resolve();
     let sampleCatalog;
     let sampleLoad;
     let sampleEntries = [];
-    const history = typeof window.showDirectoryPicker === "function"
-        ? openFolderHistory().then(async (database) => {
-            recent = await loadFolders(database);
-            publishHistory();
-            return database;
-        }).catch(() => null)
-        : Promise.resolve(null);
-
-    function publishHistory() {
-        receive({ type: "recent", folders: recent.map(({ name }) => name) });
-    }
-
-    async function rememberFolder(handle) {
-        const database = await history;
-        if (!database) return;
-        const save = async () => {
-            const stored = await loadFolders(database);
-            const same = await Promise.all(stored.map((entry) => entry.isSameEntry(handle)));
-            const updated = [handle, ...stored.filter((_, index) => !same[index])].slice(0, contract.history_limit);
-            await saveFolders(database, updated);
-            recent = updated;
-            publishHistory();
-        };
-        if (navigator.locks) await navigator.locks.request("pancake-folder-history", save);
-        else await save();
-    }
-
-    async function clearHistory() {
-        try {
-            const database = await history;
-            const clear = async () => {
-                if (database) await saveFolders(database, []);
-                recent = [];
-                publishHistory();
-            };
-            if (navigator.locks) await navigator.locks.request("pancake-folder-history", clear);
-            else await clear();
-        } catch (error) {
-            receive({ type: "error", message: diagnostic(error) });
+    // Use the worker's color-managed display samples. Never decode full originals
+    // on the main thread, or keep one image per historical entry in memory.
+    function observePreview(event, bytes) {
+        const { type, id, previewWidth: width, previewHeight: height } = event;
+        if (type === "cancelled" || type === "stack-error") stackSources.delete(id);
+        if (type !== "thumbnail" && type !== "result") return;
+        const source = records.get(type === "result" ? stackSources.get(id) : id);
+        if (type === "result") stackSources.delete(id);
+        if (!width || !height || bytes?.length !== width * height * 4) return;
+        if (type === "thumbnail" && !source?.first) return;
+        const scale = Math.min(1, 360 / Math.max(width, height));
+        const w = Math.max(1, Math.round(width * scale)), h = Math.max(1, Math.round(height * scale));
+        const pixels = new Uint8Array(w * h * 4);
+        for (let y = 0; y < h; y++) {
+            for (let x = 0; x < w; x++) {
+                const offset = (Math.floor(y / scale) * width + Math.floor(x / scale)) * 4;
+                const target = (y * w + x) * 4;
+                for (let channel = 0; channel < 4; channel++) pixels[target + channel] = bytes[offset + channel];
+            }
         }
+        const cover = { width: w, height: h, pixels, rendered: type === "result" };
+        if (type === "result") {
+            if (event.backing) void history.rendered(event.backing, cover).catch(() => {});
+            else sessionCovers.set(id, cover);
+        } else {
+            source.cover = cover;
+        }
+        if (source?.visit) void history.preview(source.visit, cover).catch(() => {});
+    }
+
+    async function openHistory(key, openProject) {
+        try {
+            const handle = history.handle(key);
+            if (!handle) throw new Error("The recent item is unavailable.");
+            if (await handle.requestPermission({ mode: "read" }) !== "granted") {
+                throw new Error("Permission to reopen this item was declined.");
+            }
+            if (handle.kind === "directory") await acceptFolder(handle);
+            else await openProject(handle);
+        } catch (error) { fileError(error); }
     }
 
     function fileError(error) {
@@ -86,7 +88,7 @@ export function mountFiles(root, receive) {
         return true;
     }
 
-    async function importFiles(picked, type = "files", details = {}) {
+    async function importFiles(picked, type = "files", details = {}, directory) {
         if (picked.length > contract.import_limit) throw new Error("The selection has too many files.");
         const candidates = new Map();
         const known = [...records.values()];
@@ -132,6 +134,16 @@ export function mountFiles(root, receive) {
             accepted = type === "sample"
                 ? sampleReply({ type: "files", sources, ...details })
                 : receive({ type, sources, ...details });
+            if (accepted && sources.length && directory) {
+                // A drop can supply working entries before the browser resolves
+                // its optional persistent grant. Never hold up the import for it.
+                const cover = sources.map(({ id }) => records.get(id)?.cover).find(Boolean);
+                const visit = Promise.resolve(directory).then(handle => history.remember(handle, cover));
+                for (const { id } of sources) {
+                    const record = records.get(id);
+                    if (record) record.visit = visit;
+                }
+            }
             return accepted;
         } finally {
             if (!accepted) for (const id of created) records.delete(id);
@@ -161,7 +173,7 @@ export function mountFiles(root, receive) {
         try {
             const handle = index === null
                 ? await window.showDirectoryPicker({ id: "pancake-sources", mode: "read" })
-                : recent[index];
+                : history.folder(index);
             if (!handle) throw new Error("The recent folder is unavailable.");
             if (index !== null && await handle.requestPermission({ mode: "read" }) !== "granted") {
                 throw new Error("Permission to read this folder was declined.");
@@ -178,7 +190,7 @@ export function mountFiles(root, receive) {
         const picked = await filesInFolders([handle], supported, { leaves, skipped: folder });
         const admitted = mode === "relink-files" ? picked : await skipExports(picked, folder ?? { exports: 0 });
         if (!admitted.length && !leaves && !folder) throw new Error("The selected folder has no supported images.");
-        if (await importFiles(admitted, mode, { leaves, folder }) && mode === "files") await rememberFolder(handle);
+        await importFiles(admitted, mode, { leaves, folder }, mode === "files" ? handle : null);
     }
 
     function cancelSample() {
@@ -196,7 +208,7 @@ export function mountFiles(root, receive) {
             if (!context) return;
             context.drawImage(picture, 0, 0);
             const pixels = new Uint8Array(context.getImageData(0, 0, width, height).data.buffer);
-            sampleReply({ type: "cover", index, width, height }, pixels);
+            sampleReply({ type: "cover", id: entry.id, index, width, height }, pixels);
         } finally {
             picture.close();
         }
@@ -301,10 +313,10 @@ export function mountFiles(root, receive) {
         if (!event.dataTransfer.types.includes("Files")) return;
         event.preventDefault();
         if (receive({ type: "file-opening" })) {
-            void filesFromDrop(event.dataTransfer, supported).then(async ({ picked, skipped }) => {
+            void filesFromDrop(event.dataTransfer, supported).then(async ({ picked, skipped, directory }) => {
                 if (!skipped) return importFiles(picked);
                 const admitted = await skipExports(picked, skipped);
-                return importFiles(admitted, "files", { folder: skipped });
+                return importFiles(admitted, "files", { folder: skipped }, directory);
             }).catch(fileError);
         }
     });
@@ -441,8 +453,15 @@ export function mountFiles(root, receive) {
     }
 
     return {
-        openFiles, openFolder,
-        samples, openSample, cancelSample, clearHistory, file, chooseDestination, protectSources, retain, rememberExport,
+        openFiles, openFolder, openHistory, observePreview,
+        recentPage: command => history.show(command).catch(() => {}),
+        clearHistory: () => history.clear().catch(fileError),
+        rememberProject: (handle, state, source, render) =>
+            history.rememberProject(handle, state, sessionCovers.get(render) ?? records.get(source)?.cover).catch(() => {}),
+        dropCovers: ids => ids.forEach(id => sessionCovers.delete(id)),
+        firstSource: id => { if (records.has(id)) records.get(id).first = true; },
+        stacking: command => stackSources.set(command.id, command.files[0]),
+        samples, openSample, cancelSample, file, chooseDestination, protectSources, retain, rememberExport,
         protectRetouchSource, clearRetouchSources: () => retouchSources.clear(),
         restoreStackSession, storeStackSession, storeEditCopy, latestEditCopy, optionalFile: id => records.get(id)?.file ?? null,
         projectOriginals: () => Array.from(records.values(), ({ file }) => file),

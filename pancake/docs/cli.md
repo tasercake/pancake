@@ -22,8 +22,12 @@ extension selects the format.
 TIFF and PNG default to 16 bits per channel. Use `--bit-depth 8` for an 8-bit
 TIFF or PNG. JPEG uses 8-bit precision and OpenEXR uses 32-bit float.
 
-To work with a stack from the [browser's sample gallery](browser.md), save
-its JPEGs locally and pass them to `--input` in capture order.
+To use the [sample gallery](desktop.md#open-a-recent-project-or-sample)
+from the command line, open a sample in the desktop app, choose **File →
+Save project…**, then run `pancake-cli project run sample.pancake --cpu --output sample.tif`
+with your saved project path. You can also pass local sample JPEGs to
+`--input` in capture order. Recent shortcuts belong to the graphical app’s
+local profile. CLI commands use explicit file paths.
 
 Native CPU processing supports captures up to 110 megapixels when the bracket
 fits the selected method's working memory. Start with **16-bit TIFF** for

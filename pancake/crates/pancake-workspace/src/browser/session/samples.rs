@@ -2,25 +2,15 @@
 
 use serde::Deserialize;
 use serde_json::json;
-use slint::{Image, Model as _, ModelRc, SharedString, VecModel};
-use slint_interpreter::{ComponentInstance, Struct, Value};
+use slint::SharedString;
+use slint_interpreter::{ComponentInstance, Value};
 
 use super::{Session, Source, projects, send};
 use crate::{
     browser::previews::rgba,
+    gallery::{self, Entry},
     presentation::{UiResult, text, value},
 };
-
-/// One catalog entry with its display strings prepared by the browser.
-#[derive(Deserialize)]
-pub(super) struct Entry {
-    /// Catalog identifier passed back when the user chooses the entry.
-    id: String,
-    /// Project tab and card title.
-    title: String,
-    /// Frame count, resolution and compressed download size.
-    detail: String,
-}
 
 /// Sample picker replies sent by the browser file adapter.
 #[derive(Deserialize)]
@@ -35,6 +25,8 @@ pub(super) enum Reply {
     },
     /// A hosted sample cover was decoded for display.
     Cover {
+        /// Stable catalog identifier.
+        id: String,
         /// Position in the current catalog.
         index: usize,
         /// Display raster width in pixels.
@@ -74,12 +66,19 @@ pub(super) fn receive(
     pixels: &[u8],
 ) -> UiResult<bool> {
     match reply {
-        Reply::List { entries, message } => list(window, entries, &message)?,
+        Reply::List { entries, message } => gallery::samples(window, entries, &message)?,
         Reply::Cover {
+            id,
             index,
             width,
             height,
-        } => cover(window, index, width, height, pixels)?,
+        } => gallery::cover(
+            window,
+            "sample-options",
+            index,
+            &id,
+            rgba(pixels, width, height)?,
+        )?,
         _ if !value::<bool>(window, "sample-downloading")? => return Ok(false),
         Reply::Progress { completed, total } => text(
             window,
@@ -154,49 +153,6 @@ pub(super) fn close(session: &mut Session, window: &ComponentInstance, _: &[Valu
     send(&session.host, &json!({ "type": "cancel-sample" }))?;
     window.set_property("samples-visible", false.into())?;
     feedback(window, "")
-}
-
-/// Install rows without waiting for any of their independent cover downloads.
-///
-/// # Errors
-/// Returns a missing workspace binding.
-fn list(window: &ComponentInstance, entries: Vec<Entry>, message: &str) -> UiResult {
-    let rows = entries
-        .into_iter()
-        .map(|entry| {
-            Struct::from_iter([
-                ("id".into(), SharedString::from(entry.id).into()),
-                ("title".into(), SharedString::from(entry.title).into()),
-                ("detail".into(), SharedString::from(entry.detail).into()),
-                ("cover".into(), Image::default().into()),
-            ])
-            .into()
-        })
-        .collect::<Vec<Value>>();
-    window.set_property("sample-options", ModelRc::new(VecModel::from(rows)).into())?;
-    text(window, "sample-catalog-status", message)?;
-    window.set_property("sample-catalog-loading", false.into())?;
-    Ok(())
-}
-
-/// Attach completed display pixels to the corresponding picker row.
-///
-/// # Errors
-/// Returns an invalid cover raster or missing workspace binding.
-fn cover(
-    window: &ComponentInstance,
-    index: usize,
-    width: u32,
-    height: u32,
-    pixels: &[u8],
-) -> UiResult {
-    if let Value::Model(rows) = window.get_property("sample-options")?
-        && let Some(Value::Struct(mut row)) = rows.row_data(index)
-    {
-        row.set_field("cover".into(), rgba(pixels, width, height)?.into());
-        rows.set_row_data(index, row.into());
-    }
-    Ok(())
 }
 
 /// Release the download and restore the controls when no modal is holding focus.

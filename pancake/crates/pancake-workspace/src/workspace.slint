@@ -195,6 +195,7 @@ component ViewCommand inherits Rectangle {
 
     changed hovered => { if !root.hovered { root.hover-detail-ready = false; } }
     out property <bool> hovered: pointer.has-hover;
+    out property <bool> focused: keys.has-focus;
     Timer {
         interval: 301ms;
         running: root.hovered && root.hover-detail != "" && !root.hover-detail-ready;
@@ -354,19 +355,27 @@ struct FileMenuEntry {
 
 struct ProjectTab { id: int, title: string, selected: bool }
 struct ProjectResult { name: string, settings: string, image: int, can-rebuild: bool }
-struct SampleOption { id: string, title: string, detail: string, cover: image }
+struct GalleryOption { id: string, title: string, detail: string, cover: image }
 
 // The whole cover and caption open the same project by pointer or keyboard.
-component SampleCard inherits FocusScope {
-    in property <SampleOption> option;
+component GalleryCard inherits FocusScope {
+    in property <GalleryOption> option;
+    in property <bool> sample;
+    in property <int> position;
+    in property <int> columns;
+    in property <length> gap;
+    in property <length> row-start;
+
+    x: root.row-start + mod(root.position, root.columns) * (self.width + root.gap);
+    y: floor(root.position / root.columns) * (self.height + root.gap);
     in property <length> cover-height;
     callback open();
     callback reveal();
 
     accessible-role: button;
-    accessible-id: "sample.open." + root.option.id;
+    accessible-id: (root.sample ? "sample.open." : "recent.open.") + root.option.id;
     accessible-label: "Open " + root.option.title;
-    accessible-description: root.option.detail;
+    accessible-description: (root.sample ? "Sample · " : "") + root.option.detail;
     accessible-enabled: root.enabled;
     accessible-action-default => { if root.enabled { root.open(); } }
     changed has-focus => { if self.has-focus { root.reveal(); } }
@@ -396,12 +405,36 @@ component SampleCard inherits FocusScope {
                     image-fit: contain;
                     accessible-role: none;
                 }
+                if root.sample: Rectangle {
+                    x: parent.width - self.width - 8px;
+                    y: 8px;
+                    width: hit.has-hover || root.has-focus ? 84px : 24px;
+                    height: 24px;
+                    border-radius: 4px;
+                    background: #151515d9;
+                    IconLine {
+                        x: 4px;
+                        y: 4px;
+                        stroke: #ffffff;
+                        stroke-width: 1.5px;
+                        commands: "M10 4Q11 13 19 14Q11 15 10 23Q9 15 1 14Q9 13 10 4ZM19 1V9M15 5H23";
+                    }
+                    if hit.has-hover || root.has-focus: DeskText {
+                        x: 25px;
+                        height: parent.height;
+                        text: "Sample";
+                        font-size: 13px;
+                        color: #ffffff;
+                        accessible-role: none;
+                    }
+                }
             }
             VerticalLayout {
                 padding-left: 8px;
                 padding-right: 8px;
                 spacing: 3px;
-                alignment: center;
+                padding-top: 5px;
+                alignment: start;
                 DeskText {
                     text: root.option.title;
                     font-family: Desk.action-face;
@@ -428,8 +461,36 @@ component SampleCard inherits FocusScope {
     Tooltip { text: @markdown("\{root.accessible-label}"); }
 }
 
-component SampleGallery inherits VerticalLayout {
-    in property <[SampleOption]> options;
+component Gallery inherits VerticalLayout {
+    in property <[GalleryOption]> options;
+    in property <bool> welcome;
+    in property <length> room;
+    in property <bool> can-import;
+    in property <int> recent-count;
+    in property <int> recent-start;
+    in property <[GalleryOption]> recents;
+    callback request(int, int);
+    callback reopen(string);
+    callback files();
+    callback folder();
+
+    private property <int> sample-start: root.welcome ? root.recent-count + 1 : 0;
+    private property <int> total: root.sample-start + root.options.length;
+    private property <length> row-start: (covers.visible-width - root.columns * (root.card-width + root.gap) + root.gap) / 2;
+    // Request overlapping groups of rows, independent of the length of the history.
+    private property <{ first: int, end: int }> band: {
+        let stride = root.card-height + root.gap;
+        let first-row = max(0, floor(-covers.content-y / stride / 3) * 3);
+        let first = max(0, (first-row - 2) * root.columns - 1);
+        let end = (first-row + ceil(covers.visible-height / stride) + 5) * root.columns - 1;
+        { first: min(root.recent-count, first), end: min(root.recent-count, end) }
+    };
+    init => { if root.welcome && root.recent-count > 0 { root.request(root.band.first, root.band.end); } }
+    changed band => { if root.welcome { root.request(root.band.first, root.band.end); } }
+    function reveal-card(top: length) {
+        covers.content-y = -clamp(-covers.content-y, min(top, top + root.card-height - covers.visible-height), top);
+    }
+
     in property <string> catalog-status;
     in property <string> download-status;
     in property <bool> catalog-loading;
@@ -439,22 +500,22 @@ component SampleGallery inherits VerticalLayout {
     callback retry();
 
     private property <length> gap: 12px;
-    private property <int> columns: max(1, min(root.options.length, root.width >= 640px ? 3 : root.width >= 300px ? 2 : 1));
+    private property <int> columns: max(1, min(root.total, root.width >= 640px ? 3 : root.width >= 300px ? 2 : 1));
     private property <length> card-width: min(280px, max(0px, (covers.visible-width - (root.columns - 1) * root.gap) / root.columns));
     private property <length> cover-height: min(root.cover-height-limit, max(0px, (root.card-width - 4px) * 0.75));
     private property <length> card-height: root.cover-height + 68px;
-    private property <int> rows: ceil(root.options.length / root.columns);
+    private property <int> rows: ceil(root.total / root.columns);
     private property <length> visible-content: max(0px, root.rows * (root.card-height + root.gap) - root.gap);
     private property <length> scroll-distance: max(0px, root.visible-content - covers.visible-height);
 
     spacing: 12px;
     accessible-role: groupbox;
     accessible-id: "sample.gallery";
-    accessible-label: "Sample stacks";
+    accessible-label: root.welcome ? "Open photos, recent projects and samples" : "Sample stacks";
 
-    Rectangle {
+    if !root.welcome || root.visible-content > root.room: Rectangle {
         height: 30px;
-        Text {
+        if !root.welcome: Text {
             width: parent.width - (root.scroll-distance > 1px ? 68px : 0px);
             height: parent.height;
             text: "Open a sample stack";
@@ -472,14 +533,14 @@ component SampleGallery inherits VerticalLayout {
             ViewCommand {
                 text: "↑";
                 accessible-id: "sample.previous";
-                accessible-label: "Scroll to previous sample row";
+                accessible-label: "Scroll to previous row";
                 enabled: covers.content-y < 0px;
                 clicked => { covers.content-y = min(0px, covers.content-y + root.card-height + root.gap); }
             }
             ViewCommand {
                 text: "↓";
                 accessible-id: "sample.next";
-                accessible-label: "Scroll to next sample row";
+                accessible-label: "Scroll to next row";
                 enabled: covers.content-y > -root.scroll-distance;
                 clicked => {
                     covers.content-y = max(-root.scroll-distance, covers.content-y - root.card-height - root.gap);
@@ -488,7 +549,7 @@ component SampleGallery inherits VerticalLayout {
         }
     }
     covers := ScrollView {
-        visible: root.options.length > 0;
+        visible: root.total > 0;
         min-height: 0px;
         preferred-height: root.visible-content;
         vertical-stretch: 1;
@@ -497,20 +558,75 @@ component SampleGallery inherits VerticalLayout {
         horizontal-scrollbar-policy: always-off;
         mouse-drag-pan-enabled: true;
 
-        for option[index] in root.options: SampleCard {
+        if root.welcome: Rectangle {
+            x: root.row-start;
+            y: 0px;
             width: root.card-width;
             height: root.card-height;
-            x: (covers.visible-width - root.columns * (self.width + root.gap) + root.gap) / 2
-                + mod(index, root.columns) * (self.width + root.gap);
-            y: floor(index / root.columns) * (self.height + root.gap);
+            border-radius: 4px;
+            border-width: 1px;
+            border-color: Desk.boundary;
+            background: Desk.pane;
+            ViewCommand {
+                x: 2px;
+                y: 2px;
+                width: parent.width - 4px;
+                height: (parent.height - 5px) / 2;
+                flat: true;
+                glyph: Glyph.plus;
+                text: SharedUi.text-open-files;
+                accessible-id: "viewer.open_files";
+                enabled: root.can-import;
+                changed focused => { if self.focused { covers.content-y = 0px; } }
+                clicked => { root.files(); }
+            }
+            ViewCommand {
+                x: 2px;
+                y: (parent.height + 1px) / 2;
+                width: parent.width - 4px;
+                height: (parent.height - 5px) / 2;
+                flat: true;
+                glyph: Glyph.folder;
+                text: SharedUi.text-open-folder;
+                accessible-id: "viewer.open_folder";
+                enabled: root.can-import;
+                changed focused => { if self.focused { covers.content-y = 0px; } }
+                clicked => { root.folder(); }
+            }
+            Rectangle {
+                x: 1px;
+                y: parent.height / 2 - 1px;
+                width: parent.width - 2px;
+                height: 2px;
+                background: Desk.divider;
+            }
+        }
+        for option[index] in root.recents: GalleryCard {
+            position: root.recent-start + 1 + index;
+            columns: root.columns;
+            gap: root.gap;
+            row-start: root.row-start;
+            width: root.card-width;
+            height: root.card-height;
+            option: option;
+            cover-height: root.cover-height;
+            enabled: root.enabled;
+            open => { root.reopen(option.id); }
+            reveal => { root.reveal-card(self.y); }
+        }
+        for option[index] in root.options: GalleryCard {
+            position: root.sample-start + index;
+            sample: true;
+            columns: root.columns;
+            gap: root.gap;
+            row-start: root.row-start;
+            width: root.card-width;
+            height: root.card-height;
             option: option;
             cover-height: root.cover-height;
             enabled: root.enabled;
             open => { root.open(option.id); }
-            reveal => {
-                let offset = -covers.content-y;
-                covers.content-y = -clamp(offset, min(self.y, self.y + self.height - covers.visible-height), self.y);
-            }
+            reveal => { root.reveal-card(self.y); }
         }
     }
     if root.catalog-status != "" || root.download-status != "": DeskText {
@@ -707,6 +823,7 @@ component FileMenuSurface inherits Rectangle {
 
 component FileMenuButton inherits ViewCommand {
     in property <[FileMenuEntry]> entries;
+    in property <bool> has-history;
     in property <[string]> recent-folders;
     in property <[string]> originals;
     in property <length> room-width;
@@ -729,7 +846,7 @@ component FileMenuButton inherits ViewCommand {
     private property <[string]> submenu-items: root.section == FileMenuSection.recent
         ? root.recent-folders : root.originals;
     private property <bool> recent-open: root.section == FileMenuSection.recent;
-    private property <bool> clearable: root.recent-open && root.submenu-items.length > 0;
+    private property <bool> clearable: root.recent-open && root.has-history;
 
     flat: true;
     checked: root.menu-open;
@@ -896,7 +1013,7 @@ component FileMenuButton inherits ViewCommand {
                     }
                     if root.clearable: Rule {}
                     if root.clearable: FileMenuRow {
-                        label: "Clear recent folders";
+                        label: "Clear recent history";
                         current: root.sub-current == root.submenu-items.length;
                         accessible-id: "recent.clear";
                         activate => { root.select-submenu(root.submenu-items.length); }
@@ -3078,7 +3195,28 @@ export component Workspace inherits Window {
     in property <bool> browser-host;
     in property <bool> samples-visible;
     in property <bool> sample-downloading;
-    in property <[SampleOption]> sample-options;
+    in property <[GalleryOption]> sample-options;
+    in property <[GalleryOption]> recent-options;
+    in property <int> recent-count;
+    in property <int> recent-start;
+    // Route mount and scroll through one deferred callback, including a new
+    // visit that moves an existing destination without changing the count.
+    private property <{ first: int, end: int }> recent-band;
+    private property <int> history-revision;
+    changed recent-folders => { root.history-revision += 1; }
+    private property <{ first: int, end: int, revision: int }> requested-band: {
+        first: root.recent-band.first,
+        end: root.recent-band.end,
+        revision: root.history-revision,
+    };
+    changed requested-band => {
+        if root.show-samples-in-viewer { root.request-recents(root.requested-band.first, root.requested-band.end); }
+    }
+    changed show-samples-in-viewer => {
+        if !root.show-samples-in-viewer { root.recent-band = {first: 0, end: 0}; }
+    }
+    callback request-recents(int, int);
+    callback open-history(string);
     in property <string> sample-status;
     in property <bool> sample-catalog-loading: true;
     in property <string> sample-catalog-status: "Loading samples…";
@@ -3292,7 +3430,7 @@ export component Workspace inherits Window {
     callback import-samples();
     callback retry-samples();
     callback load-sample(string);
-    callback open-demo();
+    callback sample-ready(string);
     callback close-samples();
     callback open-recent(int);
     callback clear-recent();
@@ -3495,7 +3633,7 @@ export component Workspace inherits Window {
         (root.retouch-active || root.retouch-target) && root.delivery-retouch-enabled ? root.retouch-delivery-available
         : root.retouch-active || !root.delivery-enabled ? root.legacy-export-available
         : root.delivery-available && root.selected-result >= 0 && !root.showing-hover;
-    private property <bool> show-samples-in-viewer: root.browser-host && root.frames.length == 0
+    private property <bool> show-samples-in-viewer: root.frames.length == 0 && root.preview-width == 0
         && !root.running && !root.retouch-active && !root.project-has-recipe && root.selected-result < 0;
     private property <string> import-brackets-label: "Import bracket folders…";
     private property <[FileMenuEntry]> file-entries: [
@@ -3503,7 +3641,7 @@ export component Workspace inherits Window {
         { label: root.frames.length > 0 ? "Add photos…" : SharedUi.text-open-files, identifier: "file.import.files", enabled: root.actions.edit },
         { label: SharedUi.text-open-folder, identifier: "import.folder", enabled: root.actions.edit },
         { label: root.import-brackets-label, identifier: "project.import", enabled: root.can-switch-project, hidden: !root.projects-enabled },
-        { label: "Open samples…", identifier: "import.samples", enabled: root.can-switch-project, hidden: !root.browser-host },
+        { label: "Open samples…", identifier: "import.samples", enabled: root.can-switch-project },
         { label: "Recent folders", identifier: "recent.open", enabled: root.actions.edit, section: FileMenuSection.recent },
         { label: "Open project…", identifier: "retouch.open", enabled: root.project-file-enabled, divider: true },
         { label: "Save project…", identifier: "project.save", enabled: root.retouch-active ? root.project-save-enabled
@@ -3947,6 +4085,7 @@ export component Workspace inherits Window {
                         room-width: root.width - (root.compact ? 8px : 20px);
                         room-height: root.height - 46px;
                         entries: root.file-entries;
+                        has-history: root.recent-count > 0;
                         recent-folders: root.recent-folders;
                         originals: root.retouch-captures;
                         changed menu-open => { root.file-open = self.menu-open; }
@@ -4529,36 +4668,6 @@ export component Workspace inherits Window {
                             }
                             inspect-pixel(x, y) => { root.inspect-pixel(x, y); }
                         }
-                        if !root.browser-host && root.frames.length == 0 && !root.project-has-recipe
-                            && !root.retouch-active && root.selected-result < 0 && root.preview-width == 0: Rectangle {
-                            background: Desk.matte;
-                            VerticalLayout {
-                                x: (parent.width - self.width) / 2;
-                                y: (parent.height - self.height) / 2;
-                                width: min(parent.width - 32px, 380px);
-                                height: self.preferred-height;
-                                spacing: 10px;
-                                SectionLabel { text: "Bring two or more photos into focus"; }
-                                DeskText {
-                                    text: "Choose photos of the same subject taken at different focus distances.";
-                                    wrap: word-wrap;
-                                }
-                                HorizontalLayout {
-                                    spacing: 8px;
-                                    ViewCommand {
-                                        primary: true;
-                                        text: SharedUi.text-open-files;
-                                        accessible-id: "viewer.open_files";
-                                        clicked => { root.open-images(); }
-                                    }
-                                    ViewCommand {
-                                        text: "Try sample photos";
-                                        accessible-id: "viewer.open_demo";
-                                        clicked => { root.open-demo(); }
-                                    }
-                                }
-                            }
-                        }
                         if root.show-samples-in-viewer && !root.samples-visible: welcome := Rectangle {
                             background: Desk.frame;
                             VerticalLayout {
@@ -4567,7 +4676,17 @@ export component Workspace inherits Window {
                                 x: (parent.width - self.width) / 2;
                                 y: (parent.height - self.height) / 2;
                                 spacing: 12px;
-                                SampleGallery {
+                                Gallery {
+                                    welcome: true;
+                                    room: welcome.height - 24px;
+                                    can-import: root.actions.edit;
+                                    recents: root.recent-options;
+                                    recent-count: root.recent-count;
+                                    recent-start: root.recent-start;
+                                    request(first, end) => { root.recent-band = { first: first, end: end }; }
+                                    reopen(id) => { root.open-history(id); }
+                                    files => { root.open-images(); }
+                                    folder => { root.import-folder(); }
                                     vertical-stretch: 1;
                                     options: root.sample-options;
                                     catalog-status: root.sample-catalog-status;
@@ -4578,17 +4697,12 @@ export component Workspace inherits Window {
                                     open(id) => { root.load-sample(id); }
                                     retry => { root.retry-samples(); }
                                 }
-                                if !root.compact || root.sample-downloading: HorizontalLayout {
+                                if root.sample-downloading: HorizontalLayout {
                                     alignment: center;
                                     ViewCommand {
-                                        text: root.sample-downloading ? "Cancel download" : SharedUi.text-open-files;
-                                        glyph: root.sample-downloading ? Glyph.none : Glyph.folder;
-                                        enabled: root.sample-downloading || root.actions.edit;
-                                        accessible-id: root.sample-downloading ? "sample.cancel" : "viewer.open_files";
-                                        clicked => {
-                                            if root.sample-downloading { root.close-samples(); }
-                                            else { root.open-images(); }
-                                        }
+                                        text: "Cancel download";
+                                        accessible-id: "sample.cancel";
+                                        clicked => { root.close-samples(); }
                                     }
                                 }
                             }
@@ -5648,7 +5762,7 @@ export component Workspace inherits Window {
                 sample-content := VerticalLayout {
                     padding: 16px;
                     spacing: 12px;
-                    SampleGallery {
+                    Gallery {
                         vertical-stretch: 1;
                         options: root.sample-options;
                         catalog-status: root.sample-catalog-status;

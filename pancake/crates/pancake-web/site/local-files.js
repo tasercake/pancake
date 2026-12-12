@@ -1,31 +1,172 @@
 import contract from "./workspace.json" with { type: "json" };
 
-// Chromium can reopen folders with the user's permission. Other browsers still
-// use the regular directory input without retaining inaccessible path strings.
-export function openFolderHistory() {
+// Browser profiles hold reopenable handles and small display rasters, never original
+// file bytes. The primary key is the visit order, separate from handle identity.
+function result(request) {
     return new Promise((resolve, reject) => {
-        const request = indexedDB.open("pancake-files", 1);
-        request.onupgradeneeded = () => request.result.createObjectStore("recent");
-        request.onerror = () => reject(request.error);
         request.onsuccess = () => resolve(request.result);
-    });
-}
-
-export function loadFolders(database) {
-    return new Promise((resolve, reject) => {
-        const request = database.transaction("recent").objectStore("recent").get("folders");
         request.onerror = () => reject(request.error);
-        request.onsuccess = () => resolve(request.result || []);
     });
 }
 
-export function saveFolders(database, handles) {
+function openHistory() {
+    const request = indexedDB.open("pancake-files", 2);
+    request.onupgradeneeded = ({ oldVersion }) => {
+        const db = request.result;
+        const visits = db.createObjectStore("visits", { keyPath: "key", autoIncrement: true });
+        visits.createIndex("kind", "kind");
+        visits.createIndex("identity", ["kind", "name"]);
+        db.createObjectStore("covers");
+        if (oldVersion === 1) {
+            const old = request.transaction.objectStore("recent").get("folders");
+            old.onsuccess = () => {
+                for (const handle of (old.result || []).reverse()) {
+                    visits.add({ handle, kind: "directory", name: handle.name });
+                }
+                db.deleteObjectStore("recent");
+            };
+        }
+    };
+    return result(request);
+}
+
+// Skip directly to the requested band without materializing the intervening handles.
+function page(store, start, count, query = null) {
     return new Promise((resolve, reject) => {
-        const transaction = database.transaction("recent", "readwrite");
-        transaction.objectStore("recent").put(handles, "folders");
-        transaction.oncomplete = resolve;
-        transaction.onabort = () => reject(transaction.error);
+        if (count <= 0) return resolve([]);
+        const rows = [];
+        const request = store.openCursor(query, "prev");
+        request.onerror = () => reject(request.error);
+        request.onsuccess = () => {
+            const cursor = request.result;
+            if (!cursor) return resolve(rows);
+            if (start) {
+                cursor.advance(start);
+                start = 0;
+                return;
+            }
+            rows.push(cursor.value);
+            if (rows.length === count) resolve(rows);
+            else cursor.continue();
+        };
     });
+}
+
+export function recentHistory(receive) {
+    let generation = 0;
+    let folders = [];
+    let visible = new Map();
+    let pending;
+    const store = db => db.transaction("visits").objectStore("visits");
+    async function publish(db) {
+        const visits = store(db);
+        const [count, menu] = await Promise.all([
+            result(visits.count()), page(visits.index("kind"), 0, contract.history_limit, "directory"),
+        ]);
+        folders = menu.map(entry => entry.handle);
+        receive({ type: "recent", count, folders: menu.map(entry => entry.name) });
+    }
+    const database = openHistory().then(async db => {
+        db.onversionchange = () => db.close();
+        await publish(db);
+        return db;
+    }).catch(() => null);
+
+    async function show({ start, end }) {
+        const revision = ++generation;
+        const db = await database;
+        if (!db || revision !== generation) return;
+        // Supersede any cursor still traversing a distant part of the index.
+        pending?.abort();
+        const tx = db.transaction("visits");
+        pending = tx;
+        const rows = await page(tx.objectStore("visits"), start, end - start)
+            .finally(() => { if (pending === tx) pending = null; });
+        if (revision !== generation) return;
+        visible = new Map(rows.map(({ key, handle }) => [key, handle]));
+        receive({ type: "recent-page", start, entries: rows.map(({ key, name, kind }) => ({
+            id: String(key), title: name, detail: kind === "directory" ? "Folder" : "Project",
+        })) });
+        rows.forEach(({ key, cover }, index) => {
+            if (!cover) return;
+            const { width, height, pixels } = cover;
+            receive({ type: "recent-cover", index, id: String(key), width, height }, pixels);
+        });
+    }
+
+    // Serialize identity comparisons across tabs. isSameEntry cannot run inside
+    // an IndexedDB transaction, and equal basenames need not be the same file.
+    async function update(action) {
+        const db = await database;
+        if (!db) return;
+        const run = async () => {
+            const key = await action(db);
+            await publish(db);
+            return key;
+        };
+        return navigator.locks ? navigator.locks.request("pancake-folder-history", run) : run();
+    }
+
+    function remember(handle, cover) {
+        if (!handle?.isSameEntry || !handle.name) return;
+        const { kind, name } = handle;
+        return update(async db => {
+            const matches = await result(store(db).index("identity").getAllKeys([kind, name]));
+            let previous;
+            for (const key of matches) {
+                const entry = await result(store(db).get(key));
+                if (entry && await handle.isSameEntry(entry.handle)) { previous = entry; break; }
+            }
+            const visits = db.transaction("visits", "readwrite").objectStore("visits");
+            if (previous) visits.delete(previous.key);
+            const image = kind === "directory" && previous?.cover?.rendered ? previous.cover : cover;
+            return result(visits.add({ handle, kind, name, cover: image ?? previous?.cover }));
+        }).catch(() => {}); // Private browsing or quota must not fail a successful import/save.
+    }
+
+    async function rememberProject(handle, state, source) {
+        const db = await database;
+        if (!db || !handle?.isSameEntry) return;
+        const key = state?.variants?.at(-1)?.backing;
+        const cover = key && await result(db.transaction("covers").objectStore("covers").get(key));
+        await remember(handle, cover || source);
+    }
+
+    // Thumbnail completion is not a visit. Update only the original row and never
+    // recreate a cleared entry or replace a render with a late source thumbnail.
+    async function preview(visit, cover) {
+        const key = await visit;
+        const db = await database;
+        if (!db || !key) return;
+        const visits = db.transaction("visits", "readwrite").objectStore("visits");
+        const entry = await result(visits.get(key));
+        if (!entry || (!cover.rendered && entry.cover?.rendered)) return;
+        await result(visits.put({ ...entry, cover }));
+        const index = [...visible.keys()].indexOf(key);
+        if (index >= 0) receive({ type: "recent-cover", id: String(key), index,
+            width: cover.width, height: cover.height }, cover.pixels);
+    }
+
+    async function rendered(key, cover) {
+        const db = await database;
+        if (!db) return;
+        if (key) await result(db.transaction("covers", "readwrite").objectStore("covers").put(cover, key));
+    }
+
+    function clear() {
+        generation++;
+        visible.clear();
+        return update(async db => {
+            const tx = db.transaction(["visits", "covers"], "readwrite");
+            tx.objectStore("covers").clear();
+            await result(tx.objectStore("visits").clear());
+        });
+    }
+
+    return {
+        show, clear, remember, rememberProject, rendered, preview,
+        folder: index => folders[index], handle: key => visible.get(key),
+    };
 }
 
 export function plainFiles(files) {
@@ -58,14 +199,17 @@ function droppedFolder(entry) {
 
 export async function filesFromDrop(transfer, supported) {
     const folders = [];
+    let directory;
     const files = [];
     // The drag data is readable only during the drop event. Capture entries
     // and individual files before starting any asynchronous directory reads.
     for (const item of transfer.items) {
         if (item.kind !== "file") continue;
         const entry = item.webkitGetAsEntry?.();
-        if (entry?.isDirectory) folders.push(droppedFolder(entry));
-        else {
+        if (entry?.isDirectory) {
+            folders.push(droppedFolder(entry));
+            directory = item.getAsFileSystemHandle?.().catch(() => null);
+        } else {
             const file = item.getAsFile();
             if (file) files.push({
                 file, path: file.name,
@@ -84,7 +228,7 @@ export async function filesFromDrop(transfer, supported) {
     }
     const skipped = { subfolders: 0, exports: 0 };
     const picked = await filesInFolders(folders, supported, { skipped });
-    return { picked, skipped };
+    return { picked, skipped, directory };
 }
 
 export async function filesInFolders(folders, supported, { leaves, skipped } = {}) {
