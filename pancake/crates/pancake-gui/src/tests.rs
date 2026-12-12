@@ -911,6 +911,57 @@ fn viewer_zoom_is_bounded_and_scroll_is_slowed() -> Result<(), Box<dyn Error>> {
     run_offscreen_test(|| exercise_viewer(observe_zoom_limits))
 }
 
+/// Wheel zoom keeps the photograph's top-left corner under the pointer.
+/// # Errors
+/// Returns a window, input, or rendered-image regression.
+#[test]
+fn viewer_scroll_anchors_both_axes_at_the_cursor() -> Result<(), Box<dyn Error>> {
+    run_offscreen_test(|| {
+        exercise_viewer(|workspace, adapter| {
+            let mut square = SharedPixelBuffer::new(240, 240);
+            square.make_mut_slice().fill(RESULT);
+            workspace.set_property("preview", Image::from_rgb8(square).into())?;
+            workspace.set_property("preview-width", 240_i32.into())?;
+            workspace.set_property("preview-height", 240_i32.into())?;
+            let bounds = || -> Result<(usize, usize, usize), Box<dyn Error>> {
+                let pixels = render(adapter)?;
+                let index = pixels
+                    .iter()
+                    .position(|&pixel| pixel == RESULT)
+                    .ok_or("Missing photograph.")?;
+                Ok((index % WIDTH, index / WIDTH, photo_width(&pixels)?))
+            };
+            let (x, y, mut width) = bounds()?;
+            let position = LogicalPosition::new(
+                x.to_f32().ok_or("Invalid cursor column.")?,
+                y.to_f32().ok_or("Invalid cursor row.")?,
+            );
+            let window = workspace.window();
+            let _moved =
+                window.dispatch_event_with_result(WindowEvent::PointerMoved { position })?;
+            for delta_y in [1.0, 1.0, -1.0] {
+                let _scrolled =
+                    window.dispatch_event_with_result(WindowEvent::PointerScrolled {
+                        position,
+                        delta_x: 0.0,
+                        delta_y,
+                    })?;
+                let (left, top, new_width) = bounds()?;
+                if (delta_y > 0.0 && new_width <= width) || (delta_y < 0.0 && new_width >= width) {
+                    return Err(
+                        format!("Unexpected zoom from {width} to {new_width} pixels.").into(),
+                    );
+                }
+                width = new_width;
+                if left.abs_diff(x) > 1 || top.abs_diff(y) > 1 {
+                    return Err(format!("Wheel zoom moved ({x}, {y}) to ({left}, {top}).").into());
+                }
+            }
+            Ok(())
+        })
+    })
+}
+
 /// Fit preserves a small original's native physical pixel count on a 2× display.
 /// # Errors
 /// Returns a window, scaling, or rendered-image regression.

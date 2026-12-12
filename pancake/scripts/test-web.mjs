@@ -4501,9 +4501,15 @@ test("Retouch selection mask previews and exports the frozen edit", { timeout: 4
 
 
 
+test("Stack wheel zoom keeps the inspected detail under the pointer", { timeout: 40_000 }, async (t) => {
+    const { evaluate, page } = await openFixture(t);
+    await evaluate('(async () => { await loadFixtureFrames(); await complete(await stack()); })()');
+    await checkWheelZoom(evaluate, page);
+});
+
 test("Retouch wheel zoom keeps the inspected detail under the pointer", { timeout: 40_000 }, async (t) => {
     const { evaluate, page } = await openFixture(t);
-    const position = await evaluate(`
+    await evaluate(`
         (async () => {
             await loadFixtureFrames();
             const id = await stack();
@@ -4511,6 +4517,14 @@ test("Retouch wheel zoom keeps the inspected detail under the pointer", { timeou
             await activate("mode.retouch");
             reply(await retouchState(id, 0, [0, 1], false));
             await until(() => control("retouch.size")?.matches(":enabled"));
+        })()
+    `);
+    await checkWheelZoom(evaluate, page);
+});
+
+async function checkWheelZoom(evaluate, page) {
+    const position = await evaluate(`
+        (() => {
             const bounds = control("viewer").getBoundingClientRect();
             return {x: bounds.x + bounds.width / 2 + 45, y: bounds.y + bounds.height / 2 + 24};
         })()
@@ -4530,7 +4544,7 @@ test("Retouch wheel zoom keeps the inspected detail under the pointer", { timeou
     const dy = position.y - viewport[1];
     assert.ok(Math.abs(center[0] + dx / zoom - (96 + dx)) <= 1, JSON.stringify(center));
     assert.ok(Math.abs(center[1] + dy / zoom - (64 + dy)) <= 1, JSON.stringify(center));
-});
+}
 
 test("Retouch feathering previews leave history alone until Apply", { timeout: 40_000 }, async (t) => {
     assert.deepEqual(await checkRetouchWorker(t, `

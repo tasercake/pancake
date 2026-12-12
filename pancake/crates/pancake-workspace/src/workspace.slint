@@ -2305,7 +2305,7 @@ component ViewCanvas inherits Rectangle {
 
     public function scroll-zoom(delta: length, x: length, y: length) {
         let scale = min(root.max-scale, delta > 0px ? root.zoom * SharedUi.wheel-step : root.zoom / SharedUi.wheel-step);
-        if !root.retouch || scale <= root.fit-scale {
+        if root.fit-only || scale <= root.fit-scale {
             root.set-zoom(scale);
             return;
         }

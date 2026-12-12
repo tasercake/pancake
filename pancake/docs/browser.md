@@ -30,7 +30,8 @@ and windows.
    **Start stack** uses all included files by default. When multiple frames
    are highlighted, choose whether to stack all included files or the
    highlighted frames.
-3. Use **Fit**, **1:1**, or the zoom buttons to inspect the result.
+3. Point at a detail and scroll to zoom around it, or use **Fit**, **1:1**,
+   or the zoom buttons to inspect the result.
    Click a thumbnail to inspect a source, or a retained result under **Results**
    to return to that stack. Choose **Rebuild result** when a saved render is
    missing from local storage. The clock icon restores a past stack's settings,
