@@ -1,5 +1,5 @@
 #!/usr/bin/env -S uv run --project bokehforge --frozen python
-"""Build a full Synth grading packet for each Gaussian PLY and print the ordered JSON index."""
+"""Build a Synth grading packet for one Gaussian PLY and its original generation prompt."""
 
 import argparse
 from contextlib import contextmanager
@@ -40,19 +40,21 @@ from bokehforge.review.websocket import accept_websocket
 ROOT = Path(__file__).resolve().parents[3]
 STATIC = Path(splat_render.__file__).with_name("static")
 RENDER_SIZE = (1280, 1024)
-VIEW_COUNT = 32
+RUBRIC = "synth-asset-realism-v14"
+VIEW_COUNT = 64
 VIDEO_FPS = 24
 FRAMES_PER_VIEW = 6
 VIDEO_FRAMES = (VIEW_COUNT - 1) * FRAMES_PER_VIEW + 1
-TURNS = 2
-CLOSEUPS = ("004", "016")
+TURNS = 7
+# Approximately 118 degrees apart, above, near the equator and below.
+NATIVE_VIEWS = ("005", "035", "055")
+CLOSEUPS = ("017", "050")
 CLOSEUP_FOV = 16
 
 LINEUP_IDS = "ABCDEFGHIJ"
-LINEUP_VIEW = "010"
 TRIAL_SECONDS = 600
-WEIGHTS = {"form_scale": 15, "detail": 30, "response": 25, "consistency": 15}
-ANCHORS = (0, 10, 20, 35, 50, 65, 78, 88, 95, 100)
+REALISM = ("construction", "geometry", "microstructure", "material", "consistency")
+ANCHORS = (0, 10, 20, 35, 50, 65, 75, 85, 90, 95, 98, 100)
 
 
 @contextmanager
@@ -96,19 +98,24 @@ def fit_orbit(path, header):
 
 
 def orbit_frames(center, radius, asset):
-    """Aim at the center and derive the right vector from yaw, even at the poles."""
+    """Sample a pole-to-pole spiral at equal arc lengths, with no spin about the sightline."""
     z_up = asset["up"] == "z"
     up = np.array([0, 0, 1] if z_up else [0, 1, 0])
     front = np.array([0, 1, 0] if z_up else [0, 0, 1])
     side = np.cross(up, front)
     distance = radius / sin(atan(.83 * tan(radians(15))))
     frames = []
-    for index in range(VIDEO_FRAMES):
-        t = index / (VIDEO_FRAMES - 1)
-        yaw = radians(360 * TURNS * t)
-        pitch = radians(90 - 180 * t)
-        back = cos(pitch) * (cos(yaw) * front + sin(yaw) * side) + sin(pitch) * up
+    # Integrate ds² = dθ² + sin²(θ) dφ² with φ = 2 * TURNS * θ.
+    polar = np.linspace(0, np.pi, 4097)
+    lengths = np.hypot(np.diff(polar), 2 * TURNS * np.diff(np.cos(polar)))
+    arc = np.r_[0, lengths.cumsum()]
+    for theta in np.interp(np.linspace(0, arc[-1], VIDEO_FRAMES), arc, polar):
+        yaw = 2 * TURNS * theta
+        back = sin(theta) * (cos(yaw) * front + sin(yaw) * side) + cos(theta) * up
         right = cos(yaw) * side - sin(yaw) * front
+        # Parallel transport cancels the rapid camera roll near both poles.
+        roll = -2 * TURNS * sin(theta)
+        right = cos(roll) * right + sin(roll) * np.cross(back, right)
         rotation = Rotation.from_matrix(np.column_stack([right, np.cross(back, right), back])).as_quat()
         frames.append(dict(position=list(center + distance * back), quaternion=list(rotation), fov=30,
                            size=list(RENDER_SIZE), width=RENDER_SIZE[0], height=RENDER_SIZE[1],
@@ -239,7 +246,7 @@ def capture(job, runtime, profile):
 
 
 def write_packet(folder, orbit, draw):
-    """Encode the orbit as it renders. Save only the 32 matching views and the sheet."""
+    """Encode the orbit as it renders. Save only the matching views and the sheet."""
     views = folder / "views"
     views.mkdir()
     path = folder / "overview.mp4"
@@ -331,24 +338,20 @@ def render_asset(source, folder, runtime, packet_revision, cache_root):
     descriptor = descriptor_for(source)
     asset = load_asset(source, descriptor)
     data = asset.data.copy()
-    receipt = read_object(source.with_name("generation.json"))
-    declared_use = receipt.get("prompt")
-    if isinstance(declared_use, str):
-        declared_use = " ".join(declared_use.split())[:600]
-    else:
-        declared_use = None
     capture_path = descriptor.get("capture") or source.parent / "capture" / "capture.json"
-    scale = read_object(Path(capture_path)).get("positions_to_metres")
+    calibration = read_object(Path(capture_path))
+    scale = calibration.get("positions_to_metres")
     calibrated = type(scale) in (float, int) and 0 < scale < 1e20
-    key = json.dumps([packet_revision, str(source), data, declared_use, calibrated,
-                      receipt.get("subject")], sort_keys=True)
+    key = json.dumps([packet_revision, str(source), data], sort_keys=True)
     cache = cache_root / sha256(key.encode()).hexdigest()
     # The second builder checks the cache only after the first has published it.
     with exclusive(cache.with_suffix(".lock")):
-        return render_or_reuse(asset, data, source, folder, runtime, cache, receipt, declared_use, calibrated)
+        record = render_or_reuse(asset, data, source, folder, runtime, cache)
+    return dict(record, calibrated_scale=calibrated,
+                source_extent_m=calibration.get("source_extent_m") if calibrated else None)
 
 
-def render_or_reuse(asset, data, source, folder, runtime, cache, receipt, declared_use, calibrated):
+def render_or_reuse(asset, data, source, folder, runtime, cache):
     record = read_object(cache / "record.json")
     if (record.get("status") == "rendered" and (cache / "packet.png").is_file()
             and (cache / "overview.mp4").is_file() and len(record.get("frames", ())) == VIEW_COUNT
@@ -382,12 +385,12 @@ def render_or_reuse(asset, data, source, folder, runtime, cache, receipt, declar
             digest.update(file_digest(stream, "sha256").digest())
     verify_sources(asset)
     record = {"status": "rendered", "evidence": "fresh", "view_scope": "spiral",
-              "subject": receipt.get("subject"), "gaussians": data["gaussians"],
+              "gaussians": data["gaussians"],
               "up": data["up"], "mesh": data["mesh"], "adapter": adapter,
-              "declared_use": declared_use, "calibrated_scale": calibrated,
               "source_revision": asset.data["ply_version"], "frames": numbered_views(orbit),
               "video_fps": VIDEO_FPS, "video_frames": len(orbit), "frames_per_view": FRAMES_PER_VIEW,
-              "turns": TURNS, "closeup_views": CLOSEUPS, "closeup_fov": CLOSEUP_FOV,
+              "turns": TURNS, "native_views": NATIVE_VIEWS,
+              "closeup_views": CLOSEUPS, "closeup_fov": CLOSEUP_FOV,
               "candidate": digest.hexdigest()}
     try:
         cache_packet(cache, folder, record)
@@ -419,11 +422,13 @@ def prepare_lineup(candidate, packet, cache_root):
     private = trial_dir(candidate)
     private.mkdir(mode=0o700, parents=True, exist_ok=True)
     key = private / "key.json"
+    view_file = private / "view.json"
     with exclusive(private / "trial.lock"):
+        attempted = (private / "attempt.json").exists() or (private / "ranking.json").exists()
+        rng = SystemRandom()
         if not key.exists():
-            if (private / "attempt.json").exists() or (private / "ranking.json").exists():
+            if attempted:
                 raise ValueError("Missing key for an existing blind trial. Do not redraw.")
-            rng = SystemRandom()
             choices = rng.sample(range(POOL_SIZE), len(LINEUP_IDS) - 1) + [None]
             rng.shuffle(choices)
             pending = private / "pending.json"
@@ -433,12 +438,26 @@ def prepare_lineup(candidate, packet, cache_root):
         # The cached candidate is never part of the unblinded technical packet.
         cache = cache_root / "blind" / POOL_VERSION
         cache.mkdir(parents=True, exist_ok=True)
-        synthetic = cache / f"{candidate}.png"
-        if not synthetic.exists():
-            with TemporaryDirectory(dir=cache) as temp:
-                path = Path(temp) / "candidate.png"
-                normalize_lineup_image(packet / "views" / f"{LINEUP_VIEW}.png").save(path)
-                path.replace(synthetic)
+        if attempted and not view_file.exists():
+            # A pre-v14 trial used a different trajectory. Never reconstruct it with
+            # new pixels or spend another trial if the old temporary cache expired.
+            synthetic = cache / f"{candidate}.png"
+            if not synthetic.is_file():
+                return None
+        else:
+            if not view_file.exists():
+                pending = private / "pending.json"
+                pending.write_text(json.dumps(rng.randint(1, VIEW_COUNT)))
+                pending.replace(view_file)
+            view = json.loads(view_file.read_text())
+            if type(view) is not int or not 1 <= view <= VIEW_COUNT:
+                raise ValueError("Invalid saved blind view. Do not redraw.")
+            synthetic = cache / f"{candidate}-{RUBRIC}-{view:03d}.png"
+            if not synthetic.exists():
+                with TemporaryDirectory(dir=cache) as temp:
+                    path = Path(temp) / "candidate.png"
+                    normalize_lineup_image(packet / "views" / f"{view:03d}.png").save(path)
+                    path.replace(synthetic)
     # Only anonymous, independent image copies go in the selector directory.
     destination = Path(mkdtemp(prefix="images-", dir="/tmp"))
     try:
@@ -481,7 +500,9 @@ def trial_for_packet(packet):
     records = json.loads((sheet.parent.parent / "manifest.json").read_text())
     for record in records:
         if record["code"] == sheet.parent.name and sheet.name == "packet.png" and "lineup" in record:
-            return trial_dir(record["candidate"]), Path(record["lineup"])
+            if not record.get("prompt"):
+                raise ValueError("An original prompt is required for grading")
+            return trial_dir(record["candidate"]), Path(record["lineup"]) if record["lineup"] else None
     raise ValueError("No matching blind trial in manifest")
 
 
@@ -502,7 +523,7 @@ def reserve_blind_trial(packet, *, can_spawn=True):
         if result.exists():
             return validate_ranking(json.loads(result.read_text()))
         if not attempt.exists():
-            if not can_spawn:
+            if not can_spawn or lineup is None:
                 raise ValueError("No saved trial and selector unavailable")
             check_lineup(lineup)
             if not (private / "key.json").is_file():
@@ -565,19 +586,44 @@ def save_blind_ranking(packet, reply):
 
 
 def technical_score(points):
-    """Use None for a criterion outside the declared role. Keep exact fractions until the end."""
-    if points.keys() != WEIGHTS.keys():
-        raise ValueError("Expected all four criterion names")
-    included = {k: v for k, v in points.items() if v is not None}
-    if not included or any(type(v) is not int or v not in ANCHORS for v in included.values()):
-        raise ValueError("Choose an anchor for each applicable criterion")
-    mean = Fraction(sum(WEIGHTS[k] * v for k, v in included.items()), sum(WEIGHTS[k] for k in included))
-    return (3 * min(included.values()) + mean) / 4
+    """Keep prompt fidelity separate from the weakest physical criterion."""
+    if points.keys() != {"faithfulness", *REALISM}:
+        raise ValueError("Expected faithfulness and all five realism criteria")
+    if any(type(v) is not int or v not in ANCHORS for v in points.values()):
+        raise ValueError("Choose a v14 anchor for every criterion")
+    scores = [points[k] for k in REALISM]
+    mean = Fraction(sum(scores), len(scores))
+    realism = (3 * min(scores) + mean) / 4
+    return (points["faithfulness"] + 3 * realism) / 4
 
 
-def final_grade(packet, points):
+def grade_ceiling(points, full_inspection):
+    """Apply the most restrictive eligibility rule, separately from the blind deduction."""
+    weakest = min(points[k] for k in REALISM)
+    ceiling = 100 if full_inspection else 94
+    if points["faithfulness"] == 0:
+        ceiling = min(ceiling, 50)
+    if min(points.values()) < 100:
+        ceiling = min(ceiling, 99)
+    for anchor, limit in ((10, 20), (20, 35), (35, 50), (50, 74), (65, 75), (85, 89), (90, 94)):
+        if weakest <= anchor:
+            return min(ceiling, limit)
+    return ceiling
+
+
+def blind_deduction(technical, probability, rank):
+    quality = min(1, max(0, Fraction(technical - 50, 50)))
+    return quality * Fraction(20 * max(0, probability - 10), 90) / rank
+
+
+def final_grade(packet, points, defects=(), *, full_inspection=False):
     """Read the answer only after successful validation of a stored ranking."""
     technical = technical_score(points)
+    if type(full_inspection) is not bool:
+        raise ValueError("Specify whether the full inspection was completed")
+    if (not isinstance(defects, (tuple, list)) or len(defects) > 5
+            or not all(isinstance(d, str) and d.strip() for d in defects)):
+        raise ValueError("Expected up to five short defect observations")
     private, _ = trial_for_packet(packet)
     with exclusive(private / "trial.lock"):
         ranking = validate_ranking(json.loads((private / "ranking.json").read_text()))
@@ -586,41 +632,48 @@ def final_grade(packet, points):
     p = dict(ranking)[label]
     positions = [i for i, (_, value) in enumerate(ranking, 1) if value == p]
     rank = Fraction(sum(positions), len(positions))
-    deduction = 20 * max(0, p - 10) / (90 * rank)
-    final = int(max(0, technical - deduction) + Fraction(1, 2))
-    return dict(technical=float(technical), probability=p, rank=float(rank),
-                deduction=float(deduction), final=final)
+    deduction = blind_deduction(technical, p, rank)
+    ceiling = grade_ceiling(points, full_inspection)
+    final = int(min(ceiling, max(0, technical - deduction)) + Fraction(1, 2))
+    return dict(points=dict(points), defects=list(defects), full_inspection=full_inspection,
+                technical=float(technical),
+                ranking=ranking, probability=p, rank=float(rank),
+                deduction=float(deduction), ceiling=ceiling, final=final)
 
 
-def packet_index(output, records):
-    packets = []
-    for entry in records:
-        if entry["status"] != "rendered":
-            packets.append({"code": entry["code"], "error": entry["reason"]})
-            continue
-        packet = {
-            "code": entry["code"], "packet": str(output / entry["code"] / "packet.png"),
-            "view_scope": entry["view_scope"], "views": len(entry["frames"]), "mesh": entry["mesh"],
-            "video": str(output / entry["code"] / "overview.mp4"),
-            "video_fps": entry["video_fps"], "frames_per_view": entry["frames_per_view"],
-            "closeup_views": entry["closeup_views"],
-            "declared_use": entry["declared_use"], "calibrated_scale": entry["calibrated_scale"],
-        }
-        if "blind_error" in entry:
-            packet["blind_error"] = entry["blind_error"]
-        else:
-            packet["lineup"] = entry["lineup"]
-        packets.append(packet)
-    return {"directory": str(output), "packets": packets}
+def packet_index(output, entry):
+    packet = {"code": entry["code"], "prompt": entry["prompt"]}
+    if entry["status"] != "rendered":
+        packet["error"] = entry["reason"]
+    else:
+        folder = output / entry["code"]
+        packet.update(packet=str(folder / "packet.png"), video=str(folder / "overview.mp4"),
+                      views=len(entry["frames"]))
+        for field in ("view_scope", "mesh", "video_fps", "frames_per_view", "closeup_views",
+                      "native_views", "calibrated_scale", "source_extent_m", "lineup", "blind_error"):
+            if field in entry:
+                packet[field] = entry[field]
+    # Keep the existing index and manifest shapes for consumers of saved packets.
+    return {"rubric": RUBRIC, "directory": str(output), "packets": [packet]}
+
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("ply", type=Path, metavar="PLY")
+    parser.add_argument("--prompt", required=True, action="append", metavar="TEXT",
+                        help="Original generation prompt before expansion.")
+    # Older rendering flags still produce the same complete packet.
+    parser.add_argument("--all-saved-views", "--grade-packets", "--grade-video",
+                        action="store_true", help=argparse.SUPPRESS)
+    args = parser.parse_args(argv)
+    if len(args.prompt) != 1 or not args.prompt[0].strip():
+        parser.error("Supply exactly one nonempty --prompt")
+    return args.ply, args.prompt[0]
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("splats", nargs="+", type=Path, metavar="PLY")
-    # Older invocations also produce the same complete packet.
-    parser.add_argument("--all-saved-views", "--grade-packets", "--grade-video",
-                        action="store_true", help=argparse.SUPPRESS)
-    args = parser.parse_args()
+    source, prompt = parse_args()
+    path = source.expanduser().resolve()
     output = Path(mkdtemp(prefix="splat-review.", dir="/tmp"))
     cache_root = Path("/tmp") / f"splat-packet-cache-{os.getuid()}"
     cache_root.mkdir(mode=0o700, exist_ok=True)
@@ -630,35 +683,27 @@ def main():
     env = os.environ.copy()
     cache = Path(env.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "bokehforge/stackroom"
     _driver_env(cache, env)
-    records = []
+    folder = output / "001"
     try:
         runtime = ViewerRuntime(_chromium(print), "", env)
         packet_revision = renderer_revision(runtime)
-        setup_error = None
+        # Publish only complete packets, including on renderer or encoder failure.
+        with TemporaryDirectory(dir=output) as staging:
+            result = render_asset(path, Path(staging), runtime, packet_revision, cache_root)
+            Path(staging).rename(folder)
     except (OSError, ValueError) as error:
-        setup_error = str(error)
-    for i, path in enumerate(args.splats, 1):
-        path = path.expanduser().resolve()
-        folder = output / f"{i:03d}"
-        if setup_error is not None:
-            result = {"status": "unrendered", "reason": setup_error}
-        else:
-            try:
-                # Publish only complete packets, including on renderer or encoder failure.
-                with TemporaryDirectory(dir=output) as staging:
-                    result = render_asset(path, Path(staging), runtime, packet_revision, cache_root)
-                    Path(staging).rename(folder)
-            except (OSError, ValueError) as error:
-                result = {"status": "unrendered", "reason": str(error)}
-        if result["status"] == "rendered":
-            try:
-                result["lineup"] = str(prepare_lineup(result["candidate"], folder, cache_root))
-            except (OSError, ValueError, RuntimeError) as error:
-                result["blind_error"] = str(error)
-        records.append({"input": str(path), "code": folder.name, **result})
-        print(folder.name, result["status"], flush=True)
-    (output / "manifest.json").write_text(json.dumps(records, indent=2, allow_nan=False) + "\n")
-    print(json.dumps(packet_index(output, records)))
+        result = {"status": "unrendered", "reason": str(error)}
+    if result["status"] == "rendered":
+        try:
+            lineup = prepare_lineup(result["candidate"], folder, cache_root)
+            result["lineup"] = str(lineup) if lineup else None
+        except (OSError, ValueError, RuntimeError) as error:
+            result["blind_error"] = str(error)
+    # The supplied prompt belongs to this invocation, even on a cache hit.
+    record = {**result, "input": str(path), "code": folder.name, "prompt": prompt}
+    (output / "manifest.json").write_text(json.dumps([record], indent=2, allow_nan=False) + "\n")
+    print(folder.name, result["status"], flush=True)
+    print(json.dumps(packet_index(output, record)))
 
 
 if __name__ == "__main__":

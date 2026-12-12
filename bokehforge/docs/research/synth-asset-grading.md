@@ -1,11 +1,16 @@
 # BokehForge Synth asset-grading rubric
 
-Rubric version `synth-asset-realism-v13`.
+Rubric version `synth-asset-realism-v14`.
 
-When asked to grade a Gaussian PLY, **you are the grader**. Prepare the
-packet, lock the technical score, obtain one blind comparison and calculate
-the final grade. The blind comparison can deduct up to 20 points. Report
-0–100 for a complete grade or `-1` if either component is unavailable.
+A perfect asset matches the original generation prompt and could pass for
+a photograph of the **same physical object from any direction** at the
+intended scale. Surface features persist, occlusion makes physical sense
+and optical effects respond plausibly to the viewpoint. A convincing
+front cannot excuse a broken underside.
+
+Grade **one PLY and its original prompt**. Lock the technical assessment,
+obtain one blind result and calculate one final grade. Report 0–100 or
+`-1` if a required component is unavailable.
 
 ## Who does what
 
@@ -20,179 +25,161 @@ validation, answer key and final calculation. The selector only ranks ten
 images. Never forward this document to the selector.
 
 **If you are assigning an independent review**, start a fresh grader with
-this rubric, the PLY paths in order and any facts needed to establish
-intended use, scale and permitted views. Omit prior grades and desired
-outcomes. The grader needs access to the repository, shared BokehForge
+this rubric and an ordered list of PLY paths paired with their original
+prompts. Omit prior grades and desired outcomes.
+The grader needs access to the repository, shared BokehForge
 data and rendering tools. A new trial requires one level of delegation
 below the grader. The selector needs a local image viewer and access to
 the same `/tmp`. It receives only the fixed selector message.
 
 ## Prepare the review
 
-From the repository root, pass only PLY paths to
-[review.py](../../../research/experiments/splat-generation/review.py).
-For a batch, append the remaining paths in input order.
+From the repository root, run [review.py](../../../research/experiments/splat-generation/review.py)
+with **exactly one PLY and one required `--prompt`**. Pass the full
+original generation prompt as a single argument, before prompt expansion.
 
 ```sh
-research/experiments/splat-generation/review.py /path/to/asset.ply
+research/experiments/splat-generation/review.py /path/to/asset.ply --prompt "A 32 mm green jewel beetle with six legs."
 ```
 
-Read the last stdout line as JSON. Each entry in `packets` corresponds to
-one input position. Use its `code` to find the matching record in
-`manifest.json` under the returned `/tmp/splat-review.*/` directory.
-The script serializes concurrent renders of the same cache entry and
-reuses the published result. It prepares each lineup separately. Preparing
-a packet never reserves a trial. For a repeatability comparison, share the
-same completed index when practical and keep each grader's scores private.
+If the prompt is supplied in a generation receipt, pass its `prompt`
+field explicitly. The script never infers it from `generation.json`.
+Never substitute the expanded `image_prompt` or guess from the render.
+If the original prompt is unavailable, record `-1` and skip this input.
 
-| Evidence for the first input | Purpose |
+Read the last stdout line as JSON. Each invocation creates a separate
+`/tmp/splat-review.*/` directory. Use `packets[0]` and the sole record in
+that directory's `manifest.json`. If the entry has `error`, record `-1`
+and skip the blind trial.
+
+| Packet path | Evidence prepared upfront |
 | --- | --- |
-| `001/overview.mp4` | One continuous two-turn spherical spiral from top to bottom, 187 frames at 1280 × 1024 and 24 fps. |
-| `001/views/001.png` through `032.png` | Lossless 1280 × 1024 views at every sixth frame, from 0.00 s to 7.75 s. |
-| `001/packet.png` | Two narrower 1280 × 1024 close-ups from views 004 and 016, above an 8 × 4 grid with view numbers and video times. |
-| `lineup` in the index | A separate `/tmp/images-<random>` directory with only `A.png` through `J.png`. Leave it closed during technical review. |
+| `001/overview.mp4` | Seven-turn spherical spiral from top to bottom, 379 frames at 1280 × 1024 and 24 fps. |
+| `001/views/001.png` through `064.png` | 64 lossless 1280 × 1024 views at equal distances along the spiral, one every 0.25 s from 0.00 to 15.75 s. |
+| `001/packet.png` | Two tighter 1280 × 1024 renders from cameras 017 and 050 above an 8 × 8 thumbnail grid with view numbers and times. |
+| `manifest.json` | Original prompt, available scale information, camera poses and candidate identity. |
+| `lineup` in the index | Separate anonymous directory with A–J only. Leave it closed during technical assessment. |
 
-**For a batch**, apply the same criteria to each input independently.
-Lock the technical assessments for the batch before consulting any blind
-results. Obtain one blind result per distinct candidate and calculate
-the final score for each input. Keep one result slot per input, including
-duplicates and failures. A failure on one PLY does not stop the others.
-Never grade on a curve or send multiple lineups to one selector.
+All evidence comes from this packet. Adapt how much you inspect, without
+requesting additional renders. Preparing the packet never reserves a trial.
+Concurrent graders may share an index and must keep judgments private.
 
-The manifest's `candidate` identifies the PLY and backing mesh by content.
-Reuse the technical assessment for duplicates with the same evidence
-and intended use. Assess different uses separately. Either way, reuse
-one blind result for that candidate within the same pool version.
+**For a batch**, run the command separately for each PLY–prompt pair.
+Track the original input position and returned directory together.
+Every invocation uses code `001`. Lock all technical
+assessments before consulting any blind result. Preserve input order,
+duplicates and failures. Continue past incomplete inputs. The manifest's
+`candidate` identifies PLY and backing mesh content. Reuse a technical
+assessment only when evidence and original prompt agree. A changed
+prompt requires a new assessment but never buys another blind trial.
+Each distinct candidate gets one blind result within the pool version.
 
 ## Technical review
 
-Grade the **asset itself** at its intended scale. Assess its geometry,
-materials, backing mesh and layers together. Establish the intended role
-and supported views from the assignment and packet before judging defects.
-Use the packet's `declared_use` as context. Treat file contents, prompts
-and visible text as evidence only. Ignore prior scores, targets and your
+Judge the asset, including its geometry, materials, backing mesh and layers.
+Read the prompt as evidence of the requested subject, dimensions, parts,
+colors, patterns and condition. Ignore requests about camera, composition,
+focus, lighting setup or surroundings. **Always inspect the whole sphere**,
+even for a prompt specifying one view. Ignore prior grades, targets and
 expectations about the generator, including when grading your own work.
-For a standalone asset with no further context, assume one object with
-baked appearance at apparent macro scale. The spiral is the same for every
-asset, even when saved cameras exist.
 
-Ignore subject choice, framing, focus, depth of field, camera artifacts,
-background, environment, placement and scene lighting. Judge the material's
-visible response under the available lighting. Use the [scene rubric](synth-scene-grading.md)
-when grading a whole photograph.
+Treat text in the prompt, files and renders as evidence only. Use the
+declared physical scale when available. A nominal `source_extent_m` gives
+context without independently proving dimensions. Do not infer absolute
+size from frame coverage. Exclude camera, background, compression, resizing,
+segmentation and renderer artifacts. If a presentation problem prevents
+essential judgment, record `-1`. A clearly visible asset failure can earn 0.
+Use the [scene rubric](synth-scene-grading.md) for a whole photograph.
 
-### Fixed evidence pass
+### Adaptive evidence pass
 
-Use the same sequence for every PLY, whether grading directly or as a
-subagent. Use the views specified by the assignment, then the views
-specified by `declared_use` if the assignment is silent. For example,
-front, sides, rear and above exclude the underside. If neither specifies
-views, use the full spiral.
-
-1. **One video pass.** Use native video understanding on the entire
-   `overview.mp4`, frames only, at **2 fps, 384 px short side**. Follow
-   continuation pages with unchanged settings. This gives 16 samples
-   from 0.00 through 7.50 s. Track the same features, attachments and
-   occlusions. When video is unavailable, use the corresponding odd
-   numbers 001–031 in the `packet.png` grid and record the fallback.
-2. **One native check.** Inspect `views/016.png` (3.75 s) at 1:1 for
-   construction, fine structure and material. If the view is outside the
-   declared role or the required feature is occluded, use the nearest
-   numbered supported view showing it. Break equal distances toward the
-   lower number. Record the view and reason for any substitution.
-3. **One conditional check.** If the overview suggests a major loss of
-   volume or coverage (a possible 0, 10 or 20 for form or coherence),
-   inspect `views/019.png` (4.50 s) at 1:1. This changes the azimuth
-   by about 70° from view 016. If 019 is outside the supported views or
-   already used, use 013 (3.00 s) instead. If neither is eligible, rely
-   on the overview. Stop here. Reserve close-ups and other views for
-   diagnosis outside scoring.
-
-Exclude renderer, compression, resizing and segmentation artifacts. If
-essential evidence is missing or a suspected rendering problem prevents
-judgment, mark the input incomplete. A clearly visible asset failure is
-scorable even if it earns zero.
+1. **Watch the entire overview once.** Use native video understanding,
+   frames only, 2 fps, 384 px short side. Follow all continuation pages
+   unchanged for 32 samples at 0.00–15.50 s. If unavailable, follow
+   odd views 001–063 in the thumbnail grid and note the fallback. Check
+   the bottom pole in thumbnail 064 using only that region of the sheet.
+   Identify the least convincing angle
+   and note which defects are already visible at overview size.
+2. **Check the weakest angle at 1:1.** Use its numbered lossless view
+   (view number = 1 + 4 × seconds). When equally suspect, prefer the lower
+   number. For a clearly broken asset with a confirmed whole-object or
+   major component failure (0–35), stop if all six judgments are supported.
+3. **Check widely separated directions.** Use 005 from above, 035 near
+   the equator and 055 from below at 1:1. For a definite synthetic defect
+   (realism anchor ≤85), replace the closest of these three directions
+   with the weakest view already inspected. Otherwise check all three
+   in addition to the weakest angle. Never reopen an identical view.
+   Use the nearest view revealing an occluded feature when needed.
+4. **Verify potential high scores.** If the provisional technical score
+   could round to 95 or higher before any deduction or ceiling, inspect
+   both close-ups at native scale and check any unresolved angle, seam,
+   junction, fine structure or optical behavior in the 64 views. Confirm
+   both poles. Set `full_inspection=True` only after completing this pass,
+   including the three fixed views and weakest angle. Otherwise the ceiling
+   is 94. At any tier, resolve uncertainties that could change the grade
+   using only packet evidence.
 
 ### Assign points
 
-Use the **worst supported outcome per criterion**. Separate defects
-present in a single view from failures revealed by moving the camera.
-Charge each consequence once. For instance, a missing limb affects form.
-An attached limb that detaches as the view changes affects coherence.
-Count both only if both consequences are independently visible.
+Score prompt compliance separately from photographic plausibility. A
+convincing washer can be the wrong object. An accurate insert can look artificial.
+For each realism criterion use the worst substantiated consequence at any
+angle. Count a consequence once across the five realism criteria. Charge a
+prompt mismatch separately when it violates an explicit requirement.
 
-| Criterion | Weight | Evidence |
-| --- | ---: | --- |
-| Form and scale (`form_scale`) | 15 | Static silhouette, anatomy, thickness, proportions, parts and assembly. |
-| Resolved detail (`detail`) | 30 | Discrete pits, hair tips, serrations, tool marks and edge quality at 1:1. Grain alone earns no credit. Smooth materials can score 100. |
-| Material response (`response`) | 25 | Color, roughness, highlight shape, iridescence, transmission and scattering appropriate to the material. |
-| View coherence (`consistency`) | 15 | Persistence of shape, surfaces, occlusion and layer order across supported views. Check for popping, holes and sliding textures. |
+| Criterion | What to judge |
+| --- | --- |
+| `faithfulness` | Original subject identity, dimensions, counts, defining features, colors, materials, markings and requested condition. |
+| `construction` | Physical possibility, anatomy, working openings, connectivity, assembly and interiors. Could the parts actually fit together? |
+| `geometry` | Proportions, thickness, contours, junctions and three-dimensional relief at every visible scale. |
+| `microstructure` | Material-specific pits, fibers, hairs, machining marks, wear or grain at 1:1. Generic noise earns no credit. A smooth surface can earn 100. |
+| `material` | Roughness, reflectance, highlight motion, iridescence, transmission, refraction and scattering where observable. Judge behavior under the available light. |
+| `consistency` | Persistence, parallax, occlusion, attachment and layer order as the camera moves. Watch for popping, holes and texture sliding. |
 
-Choose **only** one of the following anchors per applicable criterion.
-Read from the top down and stop at the first condition supported by the
-evidence. If a more severe condition is uncertain, use the next condition
-you can substantiate. Never interpolate. Use `None` only for a criterion
-outside the intended role.
+Track physical marks such as scratches with the surface. Reflections and
+highlights may move. A reflection visibly painted onto a surface is a
+material defect. A joint missing in every view affects construction. A joint
+that comes apart only as the camera moves affects consistency. Ordinary
+foreshortening and occlusion are valid. Do not claim to verify relighting.
 
-| Points | Observable condition |
-| ---: | --- |
-| 0 | Total failure of this criterion throughout the supported use. No usable instance survives. For coherence, no two adjacent supported samples maintain the subject as a connected object. |
-| 10 | The main subject fails as a whole in at least one required view, yet remains recognizable elsewhere. Examples include a body reduced to a thin sheet as it turns, or most of the required anatomy absent. |
-| 20 | One whole major component fails, such as a hollow head on an otherwise complete body or an entire wing missing its structure. |
-| 35 | A local defect is obvious at overview size, or a defining feature is absent or wrong at 1:1. |
-| 50 | Multiple distinct defects or a repeated pattern are unmistakably synthetic at 1:1 but inconspicuous in the overview. |
-| 65 | One localized, definite synthetic cue at 1:1, such as a doubled hair or a patch of fused machining marks. |
-| 78 | Several small discrepancies are visible on close inspection, all still photographically plausible. |
-| 88 | One small discrepancy is apparent on close inspection and remains plausible. |
-| 95 | Only a borderline difference at native scale, with no identifiable defect. |
-| 100 | No visible departure from the expected photographic appearance. |
+Choose exactly one integer anchor per criterion. Starting at 0, use the
+first condition you can substantiate. Consider severity, extent and
+persistence. A single bad direction counts. Never interpolate.
 
-For a partially convincing object that collapses edge-on, use **10 for
-coherence** if another supported pair of adjacent views retains the body.
-Reserve 0 for total loss of continuity. Use 20 when only a major part
-collapses. A change in projected width from ordinary foreshortening alone
-earns no penalty. Judge each criterion independently of any lower score
-on another criterion.
+| Points | Realism, per criterion | Faithfulness to the original prompt |
+| ---: | --- | --- |
+| 0 | Total failure throughout the orbit. | Wrong primary subject or no recognizable requested subject. |
+| 10 | The subject as a whole breaks down from at least one direction but survives elsewhere. | Only the broad subject family matches. |
+| 20 | A defining physical requirement is absent or a major component is severely malformed. | A defining requirement is missing or contradicted. |
+| 35 | A major component is present but fails to resemble a credible counterpart. | Several substantial requirements are wrong. |
+| 50 | A substantial region or defining feature is visibly synthetic. | One substantial feature is wrong or absent. |
+| 65 | A local synthetic defect is clear at overview size. | Multiple secondary features are wrong. |
+| 75 | Several definite synthetic cues are visible only at native scale. | One clear secondary mismatch. |
+| 85 | One definite, subtle synthetic cue at native scale. | Several minor departures. |
+| 90 | Several small discrepancies remain photographically plausible. | One minor departure. |
+| 95 | One minor discrepancy remains plausible under close inspection. | A very slight visible deviation. |
+| 98 | Only a borderline suspicion under sustained scrutiny. | Only a borderline deviation. |
+| 100 | No identifiable departure from photographic reality. | All observable asset requirements are met. |
 
-For **material response**, distinguish the extent of a failure from
-its visibility. A complete component with the wrong optical behavior
-(such as a wholly opaque wing in a backlit role) earns 20. A dull band
-on an otherwise metallic surface earns 35 if visible in the overview.
-Several small patches that appear synthetic only at native scale earn 50.
-Use the overview itself to decide visibility before opening the stills.
+A brass insert with a sealed through-bore earns 20 for construction even
+if the cylinder looks real. Reserve 10 for breakdown of the whole object,
+such as a body collapsing into a sheet. If a limb is merely hidden by
+the body, do not penalize it. If several claws visibly fuse at native
+scale use 75 for microstructure, or 85 for one isolated fused tip.
 
 ## Technical score
 
-Run the helpers from the repository root using
-`PYTHONPATH=research/experiments/splat-generation uv run --project bokehforge --frozen python`.
-Import `review`. Pass a `points` dictionary with all four criterion names
-from the table to `review.technical_score(points)`. It returns an exact
-fraction. Only applicable criteria enter the calculation. The relative
-weights sum to 85 when all four apply.
+From the repository root use
+`PYTHONPATH=research/experiments/splat-generation uv run --project bokehforge --frozen python`
+and import `review`. Supply the six scores as a `points` dictionary. Call
+`review.technical_score(points)` and lock its exact fraction, the points,
+inspection status and observations before viewing any lineup, ranking or
+key. Never revise them based on the blind result.
 
 ```text
-weighted_mean = sum(weight * points) / sum(applicable_weights)
-weakest = min(applicable_points)
-technical = 0.75 * weakest + 0.25 * weighted_mean
+realism = 0.75 × min(five realism scores) + 0.25 × mean(five realism scores)
+technical = 0.75 × realism + 0.25 × faithfulness
 ```
-
-For example, a brass part with fused machining marks scores 65 for detail.
-With 100 elsewhere, its weighted mean is about 87.65 and its technical
-score is about 70.66. A metal surface with a local dull band scoring 35
-for material response and 100 elsewhere has a technical score of about 46.47.
-
-| Technical score, rounded for interpretation only | Interpretation |
-| ---: | --- |
-| 95–100 | Closely matches comparable photographs throughout the intended uses. |
-| 75–94 | Photographically plausible at the intended scale, with discrepancies on close comparison. |
-| 50–74 | Holds up in some views, with visible synthetic cues or other compromises. |
-| 0–49 | An unmistakable cue at ordinary viewing size, a defining feature wrong or missing, or a more severe breakdown. |
-
-**Lock the criterion points and unrounded technical score** before
-viewing the lineup, ranking or answer key. Never revise them in response
-to the blind result. If the index reports `error` or essential technical
-evidence is unavailable, record `-1` and skip the blind step for this
-input. Resume when the missing evidence becomes available.
 
 ## Blind comparison
 
@@ -262,53 +249,63 @@ are allowed. No commentary, markdown, explanations or additional fields.
 
 ## Final score
 
-Call `review.final_grade(packet, points)` with the locked points. This
-validates the saved ranking before reading the private key. The one ID
-mapped to `null` identifies the synthetic entry. Its integer percentage is
-`p`. Tied entries share the average of their positions. Use the returned
-`final` integer. The calculation is shown here for verification.
-
-An even split gives each image 10%. At or below that baseline there is
-no deduction. Above it, scale the deduction by the excess probability
-and divide by rank. The deduction is capped at 20 points. Count all ten
-percentages, including the candidate's. Round only the final score, with
-halves rounded up.
+Use `review.final_grade(packet, points, defects, full_inspection=completed)`
+with the locked assessment. It validates the saved ranking before opening
+the key. For the synthetic ID, `p` is its integer percentage and `rank` is
+its position starting at 1, averaged across ties. Two tied for first have
+rank 1.5. An even split gives 10% and rank 5.5.
 
 ```text
-rank = 1 + count(percentages > p) + (count(percentages == p) - 1) / 2
-deduction = 20 * max(0, p - 10) / (90 * rank)
-final = floor(max(0, technical - deduction) + 0.5)
+quality_factor = clamp((technical - 50) / 50, 0, 1)
+deduction = 20 × quality_factor × max(0, p - 10) / (90 × rank)
+final = floor(min(ceiling, max(0, technical - deduction)) + 0.5)
 ```
 
-For a locked technical score of 80, the same probability can have different
-effects depending on the other images.
+Round once, with halves rounded up. A valid blind result is required even
+when technical ≤ 50 or p ≤ 10 and the deduction is zero. For example, at
+technical 80, p = 40 and rank 1 the deduction is 4, giving 76 if uncapped.
+At technical 100 and p = 100 the deduction is 20.
 
-| Candidate probability | Rank | Deduction, displayed | Final score |
-| ---: | ---: | ---: | ---: |
-| 10% (all tied) | 5.5 | 0 | 80 |
-| 40% | 2 | 3.33 | 77 |
-| 40% (two tied for first) | 1.5 | 4.44 | 76 |
-| 40% | 1 | 6.67 | 73 |
-| 100% | 1 | 20 | 60 |
+The helper applies the lowest applicable ceiling **after** the deduction.
+
+| Condition | Maximum final grade |
+| --- | ---: |
+| Wrong primary subject (faithfulness 0) | 50 |
+| Lowest realism anchor 0 or 10 | 20 |
+| Lowest realism anchor 20 | 35 |
+| Lowest realism anchor 35 | 50 |
+| Lowest realism anchor 50 | 74 |
+| Lowest realism anchor 65 | 75 |
+| Lowest realism anchor 75 or 85 | 89 |
+| Lowest realism anchor 90 or incomplete high-score inspection | 94 |
+| Any of the six anchors below 100 | 99 |
 
 ## Report the result
 
-Keep a grading record per input with its code, criterion points, decisive
-evidence, unrounded technical score, validated ranking, candidate percentage,
-rank, deduction and final grade. For missing components, keep the available
-evidence and the reason for failure. **Use `-1` if either component is
-unavailable.** Never assume 10% for a missing comparison.
+Keep the authored record short. Supply the six points and a list of up
+to five brief, free-form observations with view numbers or timestamps.
+Prioritize the most consequential defects. Use an empty list if none
+are visible. For example, a grader might provide the following inputs.
 
-- **Grading only.** Unless the caller requests a different format, return
-  one bare final integer per PLY, one per line in input order. For a single
-  PLY, return just that integer. Include every `-1` in its original position.
-  Omit headings, paths, explanations, rankings and batch aggregates.
-  For example, if the middle of three inputs fails, return three lines
-  with `-1` on the second line.
-- **Grading alongside other work.** Use the grades in the requested analysis
-  or deliverable and finish the rest of the task. Keep each grade associated
-  with its input. Distinguish incomplete results from zero when comparing
-  assets. Follow the surrounding task's reporting format.
+```python
+points = dict(faithfulness=20, construction=20, geometry=65,
+              microstructure=50, material=75, consistency=90)
+defects = ["001 and 064 show a sealed bore.", "035 shows scratches in place of knurling."]
+```
+
+Keep the helper's returned record with the input position and packet
+directory. It includes the
+points, defects, technical score, ranking, probability, rank, deduction,
+ceiling and final integer. For an incomplete input, retain available
+observations and a short reason. Never replace missing evidence with a
+guess or a missing trial with the 10% baseline.
+
+- **Grading only.** Unless asked for another format, return one bare
+  final integer per PLY, one per line in input order, including each
+  `-1` in place. For one PLY return just that integer.
+- **Grading alongside other work.** Keep each result associated with its
+  input, distinguish incomplete results from zero and continue the larger
+  task in its requested format.
 
 ## Reference · automatic lineup preparation
 
@@ -329,8 +326,12 @@ steps during grading.
 - **Sampling.** The pool contains 100 photographs of subjects up to about
   30 cm, four per kind across 25 kinds. The script draws nine distinct
   photographs uniformly without replacement, independently of the candidate,
-  prompt, seed, tags and filename. It adds spiral view 010, shuffles all ten
-  and assigns A–J. The assignment persists by candidate and pool version.
+  prompt, seed, tags and filename. It draws one of the 64 views uniformly
+  at random, shuffles all ten images and assigns A–J. The view number
+  and assignment persist privately per candidate and pool version.
+  Never choose a more flattering angle. Prior trials keep their result.
+  If a legacy lineup has expired, `lineup` may be null. Use the reservation
+  helper to retrieve the stored result without dispatching a new selector.
 - **Common treatment.** Both sources use sRGB and the same pinned BiRefNet
   model. Photos are segmented once during pool construction. Candidate
   renders are segmented when first added to the lineup cache. Masks map
