@@ -4226,7 +4226,7 @@ test("Retouch keeps editing and saving in reach at phone width", { timeout: 40_0
             await activate("mode.retouch");
             const fixture = await retouchState(id, 1, [1, 2], true);
             reply(fixture);
-            await until(() => control("retouch.size")?.matches(":enabled"));
+            await until(() => control("retouch.size")?.matches(":enabled") && control("retouch.dirty"));
             const visible = id => {
                 const bounds = control(id)?.getBoundingClientRect();
                 return Boolean(bounds && bounds.top >= 0 && bounds.bottom <= 780);
