@@ -119,6 +119,31 @@ pub(super) struct PreviewRaster {
 }
 
 impl PreviewRaster {
+    /// Validate dimensions again at the renderer boundary.
+    pub(super) fn cached(width: u32, height: u32, bytes: &[u8]) -> Option<Self> {
+        if width == 0
+            || height == 0
+            || width.max(height) > 480
+            || usize::try_from(width.checked_mul(height)?.checked_mul(4)?).ok()? != bytes.len()
+        {
+            return None;
+        }
+        Some(Self {
+            width,
+            height,
+            raster: SharedPixelBuffer::clone_from_slice(bytes, width, height),
+        })
+    }
+
+    /// Borrow the color-managed samples only for the duration of a cache write.
+    pub(super) fn samples(&self) -> (u32, u32, &[u8]) {
+        (
+            self.raster.width(),
+            self.raster.height(),
+            self.raster.as_bytes(),
+        )
+    }
+
     /// Sample a source for its filmstrip tile.
     /// # Errors
     /// Returns a sample or source geometry mismatch.

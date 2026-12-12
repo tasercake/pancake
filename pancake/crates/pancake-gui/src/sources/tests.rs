@@ -91,3 +91,20 @@ fn retains_sources_after_unreadable_selection() -> Result<(), Box<dyn Error>> {
     }
     Ok(())
 }
+
+/// Finding a fallback cover must not collect the entire import.
+/// # Errors
+/// Returns an unexpected sample size or a filesystem failure.
+#[test]
+fn preview_probes_only_a_handful_of_candidates() -> Result<(), Box<dyn Error>> {
+    let folder = tempfile::tempdir()?;
+    let profile = tempfile::tempdir()?;
+    for number in 0_u8..24 {
+        fs::write(folder.path().join(format!("photo-{number}.png")), [])?;
+    }
+    let preview = super::cover_candidates(folder.path(), profile.path())?;
+    if preview.len() != 4 || folder_files(folder.path(), profile.path())?.files.len() != 24 {
+        return Err("The preview and import must use separate read budgets.".into());
+    }
+    Ok(())
+}

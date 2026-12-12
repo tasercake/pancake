@@ -692,6 +692,24 @@ mod tests {
 
     use super::run_queue;
 
+    /// A newer schema must be identified even when its fields cannot be decoded.
+    /// # Errors
+    /// Returns a fixture error or a misleading recovery instruction.
+    #[test]
+    fn newer_workfile_explains_update_without_modification()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("future.pancake");
+        let bytes = br#"{"format":"pancake-stack-project/2","unknown":true}"#;
+        std::fs::write(&path, bytes)?;
+        if !super::read(&path).is_err_and(|reason| reason.contains("Update Pancake"))
+            || std::fs::read(path)? != bytes
+        {
+            return Err("Expected a safe update instruction".into());
+        }
+        Ok(())
+    }
+
     /// Use a broken diagnostic channel to interrupt a warned queue run.
     struct BrokenDiagnostics;
 

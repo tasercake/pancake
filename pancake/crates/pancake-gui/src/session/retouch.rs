@@ -1471,13 +1471,11 @@ pub(super) fn receive(session: &mut Session, window: &ComponentInstance, _: &[Va
             Err(error) if opening || session.retouch.active == Some(key) => {
                 window.set_property("retouch-busy", false.into())?;
                 if value::<bool>(window, "retouch-active")? {
-                    text(window, "retouch-status", &error)?;
-                } else {
-                    if opening && super::projects::active_workfile(session).is_some() {
-                        window.set_property("project-sources-needed", true.into())?;
-                    }
-                    text(window, "error-message", &error)?;
+                    text(window, "retouch-status", "Retouch action failed")?;
+                } else if opening && super::projects::active_workfile(session).is_some() {
+                    window.set_property("project-sources-needed", true.into())?;
                 }
+                text(window, "error-message", &error)?;
             }
             Err(_) => {}
         }

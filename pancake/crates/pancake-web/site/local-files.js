@@ -57,6 +57,17 @@ export function recentHistory(receive) {
     let folders = [];
     let visible = new Map();
     let pending;
+    let band;
+    let observer;
+    const refresh = () => {
+        if (band && band.end > band.start) void show(band).catch(notice);
+    };
+    window.addEventListener("focus", refresh);
+    let removed;
+    const notice = () => receive({type: "recent-status", action: "notice",
+        message: "Recent history couldn’t be updated. Check browser storage and permissions."});
+    const status = (key, message, problem) => receive({type: "recent-status", action: "state", id: String(key), message, problem});
+    const removedName = message => receive({type: "recent-status", action: "removed", message});
     const store = db => db.transaction("visits").objectStore("visits");
     async function publish(db) {
         const visits = store(db);
@@ -66,13 +77,16 @@ export function recentHistory(receive) {
         folders = menu.map(entry => entry.handle);
         receive({ type: "recent", count, folders: menu.map(entry => entry.name) });
     }
-    const database = openHistory().then(async db => {
+    const database = Promise.resolve().then(openHistory).then(async db => {
         db.onversionchange = () => db.close();
         await publish(db);
         return db;
-    }).catch(() => null);
+    }).catch(() => { notice(); return null; });
 
     async function show({ start, end }) {
+        band = { start, end };
+        observer?.disconnect();
+        observer = undefined;
         const revision = ++generation;
         const db = await database;
         if (!db || revision !== generation) return;
@@ -84,13 +98,29 @@ export function recentHistory(receive) {
             .finally(() => { if (pending === tx) pending = null; });
         if (revision !== generation) return;
         visible = new Map(rows.map(({ key, handle }) => [key, handle]));
+        const names = rows.map(row => row.name);
         receive({ type: "recent-page", start, entries: rows.map(({ key, name, kind }) => ({
-            id: String(key), title: name, detail: kind === "directory" ? "Folder" : "Project",
+            id: String(key), title: name, project: kind === "file", location: name,
+            detail: (kind === "directory" ? "Folder" : "Project") +
+                (names.indexOf(name) !== names.lastIndexOf(name) ? " · #" + key : ""),
         })) });
-        rows.forEach(({ key, cover }, index) => {
-            if (!cover) return;
-            const { width, height, pixels } = cover;
-            receive({ type: "recent-cover", index, id: String(key), width, height }, pixels);
+        rows.forEach(({ key, cover, handle }, index) => {
+            const valid = cover?.width > 0 && cover.width <= 360 && cover.height > 0 && cover.height <= 360
+                && cover.pixels?.length === cover.width * cover.height * 4;
+            if (valid) {
+                const { width, height, pixels } = cover;
+                receive({ type: "recent-cover", index, id: String(key), width, height }, pixels);
+                status(key, "");
+            } else status(key, "Preview unavailable");
+            // Background work never requests a permission prompt.
+            handle?.queryPermission?.({mode:"read"}).then(grant => {
+                if (revision !== generation) return;
+                if (grant !== "granted") status(key, "", "permission");
+                else if (window.FileSystemObserver) {
+                    observer ??= new FileSystemObserver(() => { if (revision === generation) refresh(); });
+                    return observer.observe(handle, {recursive:false});
+                }
+            }).catch(() => {});
         });
     }
 
@@ -107,29 +137,73 @@ export function recentHistory(receive) {
         return navigator.locks ? navigator.locks.request("pancake-folder-history", run) : run();
     }
 
-    function remember(handle, cover) {
+    // Bound both the result cache and the covers embedded in recent visits.
+    // Evict only pixels, keeping the handle available at every history depth.
+    async function trim(db) {
+        const tx = db.transaction(["visits","covers"], "readwrite");
+        const visits = tx.objectStore("visits");
+        const covers = tx.objectStore("covers");
+        // Sweep older profiles incrementally, without loading an unbounded key list.
+        const count = result(covers.count());
+        const [old] = await page(visits, 256, 1);
+        if (old?.cover) { delete old.cover; visits.put(old); }
+        const excess = Math.min(128, (await count) - 128);
+        if (excess > 0) {
+            const keys = await result(covers.getAllKeys(null, excess));
+            for (const key of keys) covers.delete(key);
+        }
+    }
+
+    async function previousVisit(db, handle) {
+        const matches = await result(store(db).index("identity").getAllKeys([handle.kind, handle.name]));
+        for (const key of matches) {
+            const entry = await result(store(db).get(key));
+            if (entry && await handle.isSameEntry(entry.handle)) return entry;
+        }
+    }
+
+    async function remove(key) {
+        await update(async db => {
+            const visits = db.transaction("visits", "readwrite").objectStore("visits");
+            const entry = await result(visits.get(key));
+            if (!entry) return;
+            await result(visits.delete(key));
+            removed = entry;
+            removedName(entry.name);
+        });
+    }
+
+    async function undo() {
+        await update(async db => {
+            if (removed && !await previousVisit(db, removed.handle)) {
+                await result(db.transaction("visits", "readwrite").objectStore("visits").add(removed));
+            }
+            removed = null;
+            removedName("");
+        });
+    }
+
+    function remember(handle, cover, replace) {
         if (!handle?.isSameEntry || !handle.name) return;
         const { kind, name } = handle;
         return update(async db => {
-            const matches = await result(store(db).index("identity").getAllKeys([kind, name]));
-            let previous;
-            for (const key of matches) {
-                const entry = await result(store(db).get(key));
-                if (entry && await handle.isSameEntry(entry.handle)) { previous = entry; break; }
-            }
+            const previous = await previousVisit(db, handle);
             const visits = db.transaction("visits", "readwrite").objectStore("visits");
             if (previous) visits.delete(previous.key);
+            if (replace && replace !== previous?.key) visits.delete(replace);
             const image = kind === "directory" && previous?.cover?.rendered ? previous.cover : cover;
-            return result(visits.add({ handle, kind, name, cover: image ?? previous?.cover }));
-        }).catch(() => {}); // Private browsing or quota must not fail a successful import/save.
+            const key = await result(visits.add({ handle, kind, name, cover: image ?? previous?.cover }));
+            await trim(db);
+            return key;
+        }).catch(notice); // Private browsing or quota must not fail a successful import/save.
     }
 
-    async function rememberProject(handle, state, source) {
+    async function rememberProject(handle, state, source, replace) {
         const db = await database;
         if (!db || !handle?.isSameEntry) return;
         const key = state?.variants?.at(-1)?.backing;
         const cover = key && await result(db.transaction("covers").objectStore("covers").get(key));
-        await remember(handle, cover || source);
+        await remember(handle, cover || source, replace);
     }
 
     // Thumbnail completion is not a visit. Update only the original row and never
@@ -141,8 +215,11 @@ export function recentHistory(receive) {
         const visits = db.transaction("visits", "readwrite").objectStore("visits");
         const entry = await result(visits.get(key));
         if (!entry || (!cover.rendered && entry.cover?.rendered)) return;
-        await result(visits.put({ ...entry, cover }));
+        // Refresh older cards in the viewport without growing the persistent cache.
+        const newer = await result(visits.count(IDBKeyRange.lowerBound(key, true)));
+        if (newer < 256) await result(visits.put({ ...entry, cover }));
         const index = [...visible.keys()].indexOf(key);
+        if (index >= 0) status(key, "");
         if (index >= 0) receive({ type: "recent-cover", id: String(key), index,
             width: cover.width, height: cover.height }, cover.pixels);
     }
@@ -150,12 +227,19 @@ export function recentHistory(receive) {
     async function rendered(key, cover) {
         const db = await database;
         if (!db) return;
-        if (key) await result(db.transaction("covers", "readwrite").objectStore("covers").put(cover, key));
+        if (key) {
+            await result(db.transaction("covers", "readwrite").objectStore("covers").put(cover, key));
+            await trim(db);
+        }
     }
 
     function clear() {
         generation++;
+        observer?.disconnect();
+        band = undefined;
         visible.clear();
+        removed = null;
+        removedName("");
         return update(async db => {
             const tx = db.transaction(["visits", "covers"], "readwrite");
             tx.objectStore("covers").clear();
@@ -164,7 +248,14 @@ export function recentHistory(receive) {
     }
 
     return {
-        show, clear, remember, rememberProject, rendered, preview,
+        show, clear, remember, rememberProject, rendered, preview, remove, undo, notice, status,
+        async refreshProject(visit, state) {
+            const db = await database;
+            const key = state?.variants?.at(-1)?.backing;
+            const cover = key && await result(db.transaction("covers").objectStore("covers").get(key));
+            if (cover) await preview(visit, cover);
+            else status(visit, "Preview unavailable");
+        },
         folder: index => folders[index], handle: key => visible.get(key),
     };
 }
@@ -231,7 +322,7 @@ export async function filesFromDrop(transfer, supported) {
     return { picked, skipped, directory };
 }
 
-export async function filesInFolders(folders, supported, { leaves, skipped } = {}) {
+export async function filesInFolders(folders, supported, { leaves, skipped, signal } = {}) {
     const files = [];
     const pending = folders.map((folder) => ({ folder, prefix: folder.name }));
     let examined = 0;
@@ -239,6 +330,7 @@ export async function filesInFolders(folders, supported, { leaves, skipped } = {
         const { folder, prefix } = pending.pop();
         let hasChildren = false;
         for await (const child of folder.values()) {
+            signal?.throwIfAborted();
             if (++examined > contract.import_limit) throw new Error("Too many entries in the selected folder.");
             if (child.name.startsWith(".")) continue;
             const path = `${prefix}/${child.name}`;
@@ -248,7 +340,14 @@ export async function filesInFolders(folders, supported, { leaves, skipped } = {
                 else pending.push({ folder: child, prefix: path });
             } else if (supported(child.name)) {
                 const handle = typeof child.isSameEntry === "function" ? child : null;
-                files.push({ file: await child.getFile(), path, handle });
+                try {
+                    files.push({ file: await child.getFile(), path, handle });
+                } catch (error) {
+                    if (!skipped || error?.name === "AbortError") throw error;
+                    skipped.unreadable = (skipped.unreadable ?? 0) + 1;
+                    skipped.failed ??= [];
+                    if (skipped.failed.length < 3) skipped.failed.push(child.name);
+                }
             }
         }
         if (!hasChildren) leaves?.push(prefix);

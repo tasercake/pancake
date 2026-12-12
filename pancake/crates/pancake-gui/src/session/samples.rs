@@ -117,6 +117,8 @@ impl Stack {
         let mib = f64::from(self.download_bytes) / 1_048_576.0_f64;
         Entry {
             id: self.id.clone(),
+            location: String::new(),
+            project: false,
             title: self.title.clone(),
             detail: format!(
                 "{} frames · {} × {}\n{mib:.1} MiB download",

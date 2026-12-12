@@ -12,6 +12,7 @@ pub mod live;
 pub mod presentation;
 pub mod projects;
 pub mod quality_review;
+pub mod recovery;
 pub mod retouch;
 pub mod selection;
 pub mod shortcuts;

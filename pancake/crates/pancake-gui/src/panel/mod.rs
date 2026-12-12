@@ -16,6 +16,8 @@ pub use pointer::PointerHandoff;
 pub enum Picker {
     /// Input images, selected individually or as a group.
     Files,
+    /// Locate an existing project.
+    Project,
     /// A source or destination directory.
     Folder,
     /// Folder containing one subfolder per bracket.
@@ -76,6 +78,12 @@ pub fn open(
 
     let panel = rfd::FileDialog::new().set_parent(&window.window().window_handle());
     let selected = match kind {
+        Picker::Project => panel
+            .set_title("Locate project")
+            .add_filter("Pancake project", &["pancake", "json"])
+            .pick_file()
+            .into_iter()
+            .collect(),
         Picker::Files => panel
             .set_title("Open images")
             .pick_files()

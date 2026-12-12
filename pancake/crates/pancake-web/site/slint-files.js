@@ -13,8 +13,9 @@ function diagnostic(error) {
     return error instanceof Error ? error.message : String(error);
 }
 
-export function mountFiles(root, receive) {
+export function mountFiles(root, receive, requestThumbnail) {
     const records = new Map();
+    const refreshes = new Map();
     const retouchSources = new Map();
     let nextId = 0;
     const history = recentHistory(receive);
@@ -30,9 +31,14 @@ export function mountFiles(root, receive) {
     // on the main thread, or keep one image per historical entry in memory.
     function observePreview(event, bytes) {
         const { type, id, previewWidth: width, previewHeight: height } = event;
+        if (refreshes.has(id) && type === "thumbnail-error") {
+            history.status(refreshes.get(id).visit, "Preview unavailable");
+            refreshes.delete(id);
+            return true;
+        }
         if (type === "cancelled" || type === "stack-error") stackSources.delete(id);
         if (type !== "thumbnail" && type !== "result") return;
-        const source = records.get(type === "result" ? stackSources.get(id) : id);
+        const source = type === "result" ? records.get(stackSources.get(id)) : refreshes.get(id) ?? records.get(id);
         if (type === "result") stackSources.delete(id);
         if (!width || !height || bytes?.length !== width * height * 4) return;
         if (type === "thumbnail" && !source?.first) return;
@@ -53,24 +59,84 @@ export function mountFiles(root, receive) {
         } else {
             source.cover = cover;
         }
-        if (source?.visit) void history.preview(source.visit, cover).catch(() => {});
+        if (source?.visit) void history.preview(source.visit, cover).catch(history.notice);
+        if (type === "thumbnail" && refreshes.delete(id)) return true;
     }
 
-    async function openHistory(key, openProject) {
+    let activeRead;
+    const opening = message => receive({ type: "recent-status", action: "opening", message });
+    function cancelRead() {
+        if (!activeRead) return;
+        activeRead.abort();
+        activeRead = null;
+        opening("");
+        receive({type: "file-cancelled"});
+    }
+
+    async function openHistory(key, openProject, action = "retry") {
+        const read = new AbortController();
+        activeRead = read;
+        const { signal } = read;
         try {
-            const handle = history.handle(key);
-            if (!handle) throw new Error("The recent item is unavailable.");
-            if (await handle.requestPermission({ mode: "read" }) !== "granted") {
-                throw new Error("Permission to reopen this item was declined.");
+            const original = history.handle(key);
+            if (!original) throw new Error("This shortcut changed in another window.");
+            const locate = action === "locate";
+            let handle = original;
+            if (locate) {
+                handle = original.kind === "directory" ? await window.showDirectoryPicker({mode:"read"})
+                    : (await window.showOpenFilePicker({multiple:false}))[0];
+            } else if (await handle.requestPermission({ mode: "read" }) !== "granted") {
+                throw new DOMException("Read permission was declined.", "NotAllowedError");
             }
-            if (handle.kind === "directory") await acceptFolder(handle);
-            else await openProject(handle);
-        } catch (error) { fileError(error); }
+            signal.throwIfAborted();
+            opening(handle.name);
+            const replace = locate ? key : undefined;
+            if (action === "refresh") {
+                if (handle.kind === "directory") {
+                    const folder = {subfolders:0, exports:0};
+                    const picked = await skipExports(await filesInFolders([handle], supported, {skipped:folder, signal}), folder);
+                    signal.throwIfAborted();
+                    if (!picked.length) throw new Error("No available source photo.");
+                    const id = ++nextId;
+                    refreshes.set(id, {first:true, visit:key});
+                    requestThumbnail({type:"thumbnail", id, file:picked[0].file});
+                } else {
+                    const file = await handle.getFile();
+                    if (file.size > 32 * 1024 * 1024) throw new Error("Project metadata unavailable.");
+                    const state = JSON.parse(await file.text());
+                    await history.refreshProject(key, state);
+                }
+                receive({type:"file-cancelled"});
+            } else if (handle.kind === "directory") {
+                await acceptFolder(handle, "files", { key, signal, replace });
+            } else await openProject(handle, replace, signal, key);
+        } catch (error) {
+            if (signal.aborted) return;
+            if (error?.name === "AbortError") return fileError(error);
+            const problem = error.problem || ({
+                NotFoundError:"missing", NotAllowedError:"permission", SecurityError:"permission",
+                NetworkError:"offline", TimeoutError:"offline", SyntaxError:"invalid",
+            })[error.name] || "unavailable";
+            receive({type:"recent-status", action:"issue", id:String(key), problem, message: diagnostic(error)});
+        } finally {
+            if (activeRead === read) { activeRead = null; opening(""); }
+        }
+    }
+
+    async function recentCommand({action, id}, openProject) {
+        // Dispatch returns to Slint before publishing any synchronous callback.
+        await Promise.resolve();
+        try {
+            if (action === "cancel") cancelRead();
+            else if (action === "remove") await history.remove(Number(id));
+            else if (action === "undo") await history.undo();
+            else await openHistory(Number(id), openProject, action);
+        } catch { history.notice(); }
     }
 
     function fileError(error) {
         receive(error?.name === "AbortError" ? { type: "file-cancelled" }
-            : { type: "file-error", message: diagnostic(error) });
+            : { type: "file-error", message: error?.name && error.name !== "Error" ? error.name + " · " + diagnostic(error) : diagnostic(error) });
     }
 
     const sampleReply = (reply, pixels) => receive({ type: "sample", reply }, pixels);
@@ -88,7 +154,7 @@ export function mountFiles(root, receive) {
         return true;
     }
 
-    async function importFiles(picked, type = "files", details = {}, directory) {
+    async function importFiles(picked, type = "files", details = {}, directory, recent) {
         if (picked.length > contract.import_limit) throw new Error("The selection has too many files.");
         const candidates = new Map();
         const known = [...records.values()];
@@ -131,6 +197,7 @@ export function mountFiles(root, receive) {
                 }
                 sources.push({ id: matched.id, name: file.name, path });
             }
+            recent?.signal.throwIfAborted();
             accepted = type === "sample"
                 ? sampleReply({ type: "files", sources, ...details })
                 : receive({ type, sources, ...details });
@@ -138,7 +205,7 @@ export function mountFiles(root, receive) {
                 // A drop can supply working entries before the browser resolves
                 // its optional persistent grant. Never hold up the import for it.
                 const cover = sources.map(({ id }) => records.get(id)?.cover).find(Boolean);
-                const visit = Promise.resolve(directory).then(handle => history.remember(handle, cover));
+                const visit = Promise.resolve(directory).then(handle => history.remember(handle, cover, recent?.replace));
                 for (const { id } of sources) {
                     const record = records.get(id);
                     if (record) record.visit = visit;
@@ -184,13 +251,17 @@ export function mountFiles(root, receive) {
         }
     }
 
-    async function acceptFolder(handle, mode = "files") {
+    async function acceptFolder(handle, mode = "files", recent) {
         const leaves = mode === "bracket-files" ? [] : undefined;
         const folder = mode === "files" ? { subfolders: 0, exports: 0 } : undefined;
-        const picked = await filesInFolders([handle], supported, { leaves, skipped: folder });
+        const picked = await filesInFolders([handle], supported, { leaves, skipped: folder, signal: recent?.signal });
         const admitted = mode === "relink-files" ? picked : await skipExports(picked, folder ?? { exports: 0 });
         if (!admitted.length && !leaves && !folder) throw new Error("The selected folder has no supported images.");
-        await importFiles(admitted, mode, { leaves, folder }, mode === "files" ? handle : null);
+        if (recent && !admitted.length) {
+            const problem = folder.unreadable ? "unavailable" : folder.subfolders ? "subfolders" : folder.exports ? "exports" : "empty";
+            throw Object.assign(new Error(folder.failed?.join(", ") || handle.name), {problem});
+        }
+        await importFiles(admitted, mode, { leaves, folder }, mode === "files" ? handle : null, recent);
     }
 
     function cancelSample() {
@@ -453,11 +524,11 @@ export function mountFiles(root, receive) {
     }
 
     return {
-        openFiles, openFolder, openHistory, observePreview,
-        recentPage: command => history.show(command).catch(() => {}),
-        clearHistory: () => history.clear().catch(fileError),
-        rememberProject: (handle, state, source, render) =>
-            history.rememberProject(handle, state, sessionCovers.get(render) ?? records.get(source)?.cover).catch(() => {}),
+        openFiles, openFolder, openHistory, observePreview, recentCommand,
+        recentPage: command => history.show(command).catch(error => { if (error.name !== "AbortError") history.notice(); }),
+        clearHistory: () => Promise.resolve().then(history.clear).catch(history.notice),
+        rememberProject: (handle, state, source, render, replace) =>
+            history.rememberProject(handle, state, sessionCovers.get(render) ?? records.get(source)?.cover, replace).catch(history.notice),
         dropCovers: ids => ids.forEach(id => sessionCovers.delete(id)),
         firstSource: id => { if (records.has(id)) records.get(id).first = true; },
         stacking: command => stackSources.set(command.id, command.files[0]),

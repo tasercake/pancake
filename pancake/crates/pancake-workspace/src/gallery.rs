@@ -15,6 +15,12 @@ pub struct Entry {
     pub title: String,
     /// Kind or sample dimensions and download size.
     pub detail: String,
+    /// Host-provided display path, if available.
+    #[serde(default)]
+    pub location: String,
+    /// Workfile or folder, independent of the localized caption.
+    #[serde(default)]
+    pub project: bool,
 }
 
 /// Build placeholders before any disk or network reads complete.
@@ -27,6 +33,11 @@ fn rows(entries: Vec<Entry>) -> ModelRc<Value> {
                 ("title".into(), SharedString::from(entry.title).into()),
                 ("detail".into(), SharedString::from(entry.detail).into()),
                 ("cover".into(), Image::default().into()),
+                ("location".into(), SharedString::from(entry.location).into()),
+                ("project".into(), entry.project.into()),
+                ("condition".into(), SharedString::default().into()),
+                ("explanation".into(), SharedString::default().into()),
+                ("diagnostic".into(), SharedString::default().into()),
             ])
             .into()
         })
@@ -49,6 +60,18 @@ pub fn samples(window: &ComponentInstance, entries: Vec<Entry>, message: &str) -
 /// Returns a missing binding or out-of-range position.
 pub fn recents(window: &ComponentInstance, start: usize, entries: Vec<Entry>) -> UiResult {
     let previous = window.get_property("recent-options")?;
+    // Keep the focused Slint controls alive on filesystem and activation events.
+    if let Value::Model(old) = &previous
+        && old.row_count() == entries.len()
+        && old.iter().zip(&entries).all(|(row, entry)| {
+            matches!(row, Value::Struct(item)
+                if matches!(item.get_field("id"), Some(Value::String(id)) if id == &entry.id)
+                    && matches!(item.get_field("detail"), Some(Value::String(detail)) if detail == &entry.detail))
+        })
+    {
+        window.set_property("recent-start", i32::try_from(start)?.into())?;
+        return Ok(());
+    }
     let next = rows(entries);
     if let Value::Model(old) = previous {
         for (index, item) in next.iter().enumerate() {
@@ -89,4 +112,56 @@ pub fn cover(
         items.set_row_data(index, row.into());
     }
     Ok(())
+}
+
+/// Update only the matching visible shortcut. A preview failure never blocks opening.
+/// # Errors
+/// Returns an invalid model binding.
+pub fn state(
+    window: &ComponentInstance,
+    id: &str,
+    condition: &str,
+    explanation: &str,
+    diagnostic: &str,
+) -> UiResult {
+    let Value::Model(items) = window.get_property("recent-options")? else {
+        return Ok(());
+    };
+    for (index, value) in items.iter().enumerate() {
+        if let Value::Struct(mut row) = value
+            && matches!(row.get_field("id"), Some(Value::String(key)) if key == id)
+        {
+            for (key, value) in [
+                ("condition", condition),
+                ("explanation", explanation),
+                ("diagnostic", diagnostic),
+            ] {
+                row.set_field(key.into(), SharedString::from(value).into());
+            }
+            items.set_row_data(index, row.into());
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Present a failed explicit request beside its card, including any technical cause.
+/// # Errors
+/// Returns an absent recovery binding.
+pub fn failed(
+    window: &ComponentInstance,
+    id: &str,
+    problem: crate::recovery::Problem,
+    details: &str,
+) -> UiResult {
+    state(window, id, problem.label(), problem.message(), details)?;
+    let alternative = match problem {
+        crate::recovery::Problem::Subfolders => "brackets",
+        crate::recovery::Problem::Exports => "files",
+        _ => "",
+    };
+    text(window, "recent-alternative", alternative)?;
+    text(window, "recent-message", problem.message())?;
+    text(window, "recent-details", details)?;
+    text(window, "recent-panel", id)
 }

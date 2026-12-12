@@ -223,6 +223,24 @@ pub(super) struct FolderImport {
 ///
 /// Returns an inaccessible folder or entry, or an exceeded traversal limit.
 pub(super) fn folder_files(folder: &Path, profile: &Path) -> Result<FolderImport, String> {
+    scan_folder(folder, profile, None)
+}
+
+/// Try three alternatives even when the first known source is among them.
+/// # Errors
+/// Returns an inaccessible folder or traversal error.
+pub(super) fn cover_candidates(folder: &Path, profile: &Path) -> Result<Vec<PathBuf>, String> {
+    Ok(scan_folder(folder, profile, Some(4))?.files)
+}
+
+/// Share source and export eligibility, stopping early for gallery work.
+/// # Errors
+/// Returns an inaccessible folder or traversal error.
+fn scan_folder(
+    folder: &Path,
+    profile: &Path,
+    limit: Option<usize>,
+) -> Result<FolderImport, String> {
     let folder = folder
         .canonicalize()
         .map_err(|error| describe(folder, &error))?;
@@ -235,21 +253,45 @@ pub(super) fn folder_files(folder: &Path, profile: &Path) -> Result<FolderImport
         budget
             .next()
             .ok_or("Too many entries in the selected folder.")?;
-        let child = child.map_err(|error| describe(&folder, &error))?;
+        let child = match child {
+            Ok(child) => child,
+            Err(error) => return Err(describe(&folder, &error)),
+        };
         if child.file_name().as_encoded_bytes().starts_with(b".") {
             continue;
         }
         let path = child.path();
-        let kind = child.file_type().map_err(|error| describe(&path, &error))?;
+        let unavailable = |skipped: &mut FolderSkips| {
+            skipped.unreadable = skipped.unreadable.saturating_add(1);
+            if skipped.failed.len() < 3 {
+                skipped
+                    .failed
+                    .push(child.file_name().to_string_lossy().into_owned());
+            }
+        };
+        let Ok(kind) = child.file_type() else {
+            unavailable(&mut skipped);
+            continue;
+        };
         if kind.is_dir() {
             skipped.subfolders = skipped.subfolders.saturating_add(1);
         } else if !kind.is_symlink() && supported(&path, &contract.source_extensions) {
-            let metadata = child.metadata().map_err(|error| describe(&path, &error))?;
+            let Ok(metadata) = child.metadata() else {
+                unavailable(&mut skipped);
+                continue;
+            };
+            if metadata.is_file() && fs::File::open(&path).is_err() {
+                unavailable(&mut skipped);
+                continue;
+            }
             if metadata.is_file() {
                 if known_exports.contains(&path, &metadata) {
                     skipped.exports = skipped.exports.saturating_add(1);
                 } else {
                     files.push(path);
+                    if limit == Some(files.len()) {
+                        break;
+                    }
                 }
             }
         }

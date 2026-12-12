@@ -16,7 +16,17 @@ and windows.
 
 1. Click **Open files…** or **Open folder…**, or drop images or one folder
    into the viewer. Folder imports skip subfolders and exports recognized by
-   this browser profile. Use **Import bracket folders…** to load subfolders
+   this browser profile.
+
+Choose **…** on a recent card or focus it and press **Shift+F10** for
+recovery options. **Grant access…** asks for permission to reopen the item.
+If the item has moved, choose **Locate folder…** or **Locate project…**.
+Browsers may hide full paths, so same-name items can have distinct numbers.
+**Remove from recents** affects just the shortcut. Use **Undo** to restore it.
+
+If browser storage is unavailable, you can still use **Open files…** and
+**Open folder…**. Save a copy of your work before leaving the page. If
+a write fails, check available space and access, then retry the save. Use **Import bracket folders…** to load subfolders
    as separate stacks. A folder opens a separate bracket if the current tab has work. Pick or drop an image directly to include it even if
    you exported it earlier. The [empty tab gallery](desktop.md#open-a-recent-project-or-sample)
    starts with a split tile for opening files or a folder. Scroll past recent

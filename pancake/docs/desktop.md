@@ -19,6 +19,24 @@ Select a folder to import its current photos or a project to resume its saved
 settings and results. **File → Recent folders → Clear recent history** removes
 both kinds of shortcut and leaves your files alone.
 
+If a card says **Preview unavailable**, you can still open it. A saved
+thumbnail can also remain visible after you disconnect a drive. Check the
+status under the name. For folders with the same name, look for the parent
+folder or open **Details** to compare locations.
+
+Right-click a card, choose **…**, or focus it and press **Shift+F10**.
+Reconnect a drive and choose **Try again**, or use **Locate folder…** or
+**Locate project…** after a move. Pancake replaces the shortcut only after
+the new location opens. **Refresh thumbnail** updates the picture.
+**Remove from recents** leaves the files in place. Choose **Undo** to put
+the shortcut back.
+
+If a folder contains unreadable photos, check which frames were skipped
+before stacking. If all the photos are in subfolders, use **Import bracket
+folders…**. If you need a previous export, use **Open files…**. When a
+project opens with missing photos, use **Relink originals…** and choose
+the folder that now contains them.
+
 Sample stacks come last. Look for the sparkle in the corner. Hover over
 a card or focus it with Tab to see **Sample**. Press Enter or click to
 download the photos in capture order, then choose **Start stack**.
@@ -27,7 +45,12 @@ You can also choose **File → Open samples…** from a working tab.
 Pancake fetches the catalog and sample covers online. Only the selected
 sample’s originals are downloaded. Desktop keeps them in the local app
 profile so you can reopen a saved sample project. Local files and projects
-remain available when the catalog is offline.
+remain available when the catalog is offline. After a failed download, use
+**Retry download** to try the selected sample again.
+
+If a save fails, leave the tab open. Free up space or check write access,
+then retry the save or choose another destination. Use **Details** to see
+the underlying error and copy it for a bug report.
 
 ## Work on several brackets
 

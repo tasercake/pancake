@@ -61,6 +61,12 @@ pub(super) fn open(
 /// Returns a lost path-entry error.
 fn build(kind: &Picker) -> Result<(Dialog, FileChooserWidget, Entry), String> {
     let (title, label, accept, action) = match kind {
+        Picker::Project => (
+            "Locate project",
+            "File name",
+            "Open",
+            FileChooserAction::Open,
+        ),
         Picker::Files => ("Open images", "File name", "Open", FileChooserAction::Open),
         Picker::Folder => (
             "Choose folder",

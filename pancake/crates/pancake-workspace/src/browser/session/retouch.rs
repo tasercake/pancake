@@ -489,7 +489,7 @@ fn present_file_feedback(
             && value::<bool>(window, "retouch-busy")?)
     {
         window.set_property("retouch-busy", false.into())?;
-        let label = if failure && !value::<bool>(window, "retouch-active")? {
+        let label = if failure {
             "error-message"
         } else {
             "retouch-status"

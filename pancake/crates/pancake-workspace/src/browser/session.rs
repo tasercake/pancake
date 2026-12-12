@@ -154,6 +154,8 @@ enum Event {
     },
     /// A saved bracket project was selected.
     StackProjectFile {
+        /// Gallery identity, if opened from the empty tab.
+        recent: Option<String>,
         /// Versioned project data.
         state: String,
     },
@@ -164,11 +166,26 @@ enum Event {
     },
     /// A project file write or download completed.
     StackProjectSaved {
+        /// Technical cause of an unsuccessful write, absent on cancellation.
+        failure: Option<String>,
         /// Confirmed write or download status.
         message: String,
         /// The writable stream closed successfully.
         #[serde(default)]
         confirmed: bool,
+    },
+    /// Asynchronous state for one shortcut or a non-blocking history notice.
+    RecentStatus {
+        /// Shortcut identity, independent of its position.
+        #[serde(default)]
+        id: String,
+        /// Operation, never interpreted as a property name.
+        action: String,
+        /// Platform diagnostic or item title.
+        #[serde(default)]
+        message: String,
+        /// Failure observed while opening or checking permissions.
+        problem: Option<crate::recovery::Problem>,
     },
     /// Profile-scoped folder history.
     Recent {
@@ -346,6 +363,18 @@ impl Session {
             send(
                 &s.host,
                 &json!({"type":"recent-page", "start":ordinal(args.first())?, "end":ordinal(args.get(1))?}),
+            )
+        }),
+        ("recent-command", |s, window, args| {
+            let [Value::String(action), Value::String(id)] = args else {
+                return Err("Choose a recent item.".into());
+            };
+            if matches!(action.as_str(), "locate" | "refresh") {
+                window.set_property("host-busy", true.into())?;
+            }
+            send(
+                &s.host,
+                &json!({"type":"recent-command","action":action.as_str(),"id":id.as_str()}),
             )
         }),
         ("open-history", |s, window, args| {
@@ -529,27 +558,7 @@ impl Session {
                 text(window, "error-message", &message)?;
             }
             Event::Files { sources, folder } => {
-                Self::finish_picker(window)?;
-                if value::<bool>(window, "running")? {
-                    return Ok(false);
-                }
-                if sources.is_empty() {
-                    if let Some(folder) = folder {
-                        text(window, "error-message", &folder.message(true))?;
-                    }
-                    return Ok(false);
-                }
-                if folder.is_some() {
-                    projects::open_folder(self, window, sources)?;
-                } else {
-                    let before = projects::source_edit_before(self)?;
-                    self.import(window, sources)?;
-                    projects::remember_source_edit(self, before)?;
-                    projects::sync(self, window)?;
-                }
-                text(window, "error-message", "")?;
-                let message = folder.map_or_else(String::new, |note| note.message(false));
-                text(window, "source-import-status", &message)?;
+                return self.import_selection(window, sources, folder);
             }
             Event::Sample { reply } => return samples::receive(self, window, reply, pixels),
             event @ (Event::BracketFiles { .. }
@@ -557,11 +566,19 @@ impl Session {
             | Event::StackSession { .. }
             | Event::StackSessionSaved { .. }
             | Event::StackSessionWriteFailed { .. }
-            | Event::StackProjectFile { .. }
             | Event::OpenEditTab { .. }
             | Event::StackProjectSaved { .. }) => {
                 self.receive_project_event(window, event)?;
             }
+            Event::StackProjectFile { state, recent } => {
+                return self.open_document(window, &state, recent.as_deref());
+            }
+            Event::RecentStatus {
+                id,
+                action,
+                message,
+                problem,
+            } => Self::recent_status(window, &id, &action, &message, problem)?,
             Event::RecentPage { start, entries } => {
                 crate::gallery::recents(window, start, entries)?;
             }
@@ -680,11 +697,6 @@ impl Session {
             Event::StackSessionWriteFailed { write, message } => {
                 projects::write_failed(self, window, write, &message)
             }
-            Event::StackProjectFile { state } => {
-                Self::finish_picker(window)?;
-                window.set_property("retouch-busy", false.into())?;
-                projects::open_file(self, window, &state)
-            }
             Event::OpenEditTab { name } => {
                 Self::finish_picker(window)?;
                 window.set_property("retouch-busy", false.into())?;
@@ -694,8 +706,16 @@ impl Session {
                     &json!({ "type": "open-tab-editor", "document": document, "viewport": viewport(window)? }),
                 )
             }
-            Event::StackProjectSaved { message, confirmed } => {
-                projects::finish_save(self, window, &message, confirmed)
+            Event::StackProjectSaved {
+                message,
+                confirmed,
+                failure,
+            } => {
+                projects::finish_save(self, window, &message, confirmed)?;
+                if let Some(details) = failure {
+                    crate::recovery::save_failed(window, &details, false)?;
+                }
+                Ok(())
             }
             _ => Ok(()),
         }
@@ -824,6 +844,103 @@ impl Session {
         text(window, "error-message", "")?;
         send(&self.host, &json!({ "type": kind, "recent": recent }))?;
         window.set_property("host-busy", true.into())?;
+        Ok(())
+    }
+
+    /// Commit only an accepted selection, keeping reviewable import warnings.
+    /// # Errors
+    /// Returns a failed tab or view update.
+    fn import_selection(
+        &mut self,
+        window: &ComponentInstance,
+        sources: Vec<Source>,
+        folder: Option<view::FolderSkips>,
+    ) -> UiResult<bool> {
+        Self::finish_picker(window)?;
+        if value::<bool>(window, "running")? {
+            return Ok(false);
+        }
+        if sources.is_empty() {
+            if let Some(folder) = folder {
+                crate::recovery::empty_folder(window, &folder)?;
+            }
+            return Ok(false);
+        }
+        if folder.is_some() {
+            projects::open_folder(self, window, sources)?;
+        } else {
+            let before = projects::source_edit_before(self)?;
+            self.import(window, sources)?;
+            projects::remember_source_edit(self, before)?;
+            projects::sync(self, window)?;
+        }
+        text(window, "error-message", "")?;
+        let message = folder.map_or_else(String::new, |note| note.message(false));
+        text(window, "source-import-status", &message)?;
+        Ok(true)
+    }
+
+    /// Reuse the same decoder and schema checks as native and CLI.
+    /// # Errors
+    /// Returns a failed project open or invalid binding.
+    fn open_document(
+        &mut self,
+        window: &ComponentInstance,
+        state: &str,
+        recent: Option<&str>,
+    ) -> UiResult<bool> {
+        use crate::recovery::Problem;
+        Self::finish_picker(window)?;
+        window.set_property("retouch-busy", false.into())?;
+        if let Err(error) = projects::open_file(self, window, state) {
+            let Some(id) = recent else { return Err(error) };
+            let details = error.to_string();
+            let problem = if details == pancake::project::NEWER_PROJECT {
+                Problem::Version
+            } else if details.starts_with("Could not read the stack document")
+                || details.contains("project format")
+            {
+                Problem::Invalid
+            } else {
+                return Err(error);
+            };
+            crate::gallery::failed(window, id, problem, &details)?;
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    /// Keep recent-item problems local and report storage failures separately.
+    /// # Errors
+    /// Returns an invalid status binding.
+    fn recent_status(
+        window: &ComponentInstance,
+        id: &str,
+        action: &str,
+        message: &str,
+        problem: Option<crate::recovery::Problem>,
+    ) -> UiResult {
+        match action {
+            "notice" => text(window, "history-notice", message)?,
+            "removed" => text(window, "recent-removed", message)?,
+            "opening" => text(window, "opening-recent", message)?,
+            "issue" => {
+                Self::finish_picker(window)?;
+                text(window, "opening-recent", "")?;
+                text(window, "error-message", "")?;
+                crate::gallery::failed(
+                    window,
+                    id,
+                    problem.unwrap_or(crate::recovery::Problem::Unavailable),
+                    message,
+                )?;
+            }
+            _ => {
+                let (label, explanation) =
+                    problem.map_or((message, ""), |p| (p.label(), p.message()));
+                crate::gallery::state(window, id, label, explanation, "")?;
+            }
+        }
         Ok(())
     }
 

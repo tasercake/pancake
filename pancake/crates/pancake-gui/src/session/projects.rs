@@ -39,6 +39,8 @@ struct Inactive {
     results: Vec<Retained>,
     /// Original editing controller and undo history.
     retouch: retouch::Jobs,
+    /// Missing source links observed when opening this document.
+    missing: bool,
     /// Previously viewed result.
     selected: Option<usize>,
 }
@@ -399,13 +401,12 @@ pub(super) fn open_folder(
     folder: &Path,
     files: &[PathBuf],
 ) -> UiResult {
-    let mut sources = Sources::default();
-    sources.add(files)?;
+    // Folder reads have already validated these canonical paths on a worker.
     let title = folder.file_name().map_or_else(
-        || source_title(&sources),
+        || folder.display().to_string(),
         |name| name.to_string_lossy().into_owned(),
     );
-    let recipe = Recipe::new(sources.paths().iter().cloned(), JobSettings::default());
+    let recipe = Recipe::new(files.iter().cloned(), JobSettings::default());
     let _opened = open_many(session, window, vec![Project::new(title, recipe)])?;
     Ok(())
 }
@@ -432,6 +433,20 @@ pub(super) fn open_file(
     window: &ComponentInstance,
     path: &Path,
 ) -> UiResult {
+    if select_existing(session, window, path)? {
+        return Ok(());
+    }
+    super::gallery::start(session, window, None, path, true)
+}
+
+/// Selecting a live tab must not discard its unsaved changes.
+/// # Errors
+/// Returns a tab selection failure.
+pub(super) fn select_existing(
+    session: &mut Session,
+    window: &ComponentInstance,
+    path: &Path,
+) -> UiResult<bool> {
     if let Some(tab) = session
         .projects
         .batch
@@ -441,8 +456,15 @@ pub(super) fn open_file(
     {
         select(session, window, tab.id)?;
         super::gallery::remember_project(session, window, path);
-        return Ok(());
+        return Ok(true);
     }
+    Ok(false)
+}
+
+/// Validate a workfile before creating any tab or changing history.
+/// # Errors
+/// Returns an unreadable or invalid document.
+pub(super) fn read_project(path: &Path) -> UiResult<(Project, bool)> {
     let standalone_edit = retouch_file(path)?;
     let mut project = if standalone_edit {
         let recipe = pancake::retouch::Document::read_stack_project(fs::File::open(path)?)?;
@@ -467,6 +489,19 @@ pub(super) fn open_file(
     for variant in &mut project.variants {
         variant.recipe.resolve_sources_from(folder);
     }
+    Ok((project, standalone_edit))
+}
+
+/// Install the validated recipe without reopening the workfile.
+/// # Errors
+/// Returns a tab or session persistence failure.
+pub(super) fn install_project(
+    session: &mut Session,
+    window: &ComponentInstance,
+    path: &Path,
+    project: Project,
+    standalone_edit: bool,
+) -> UiResult {
     let _opened = open_many(session, window, vec![project])?;
     let id = session.projects.active()?;
     session.projects.batch.locate(id, path.to_path_buf())?;
@@ -553,6 +588,7 @@ fn activate(
         let results = restored_results(&mut session.projects, &tab.document)?;
         let selected = results.len().checked_sub(1);
         Inactive {
+            missing: false,
             results,
             selected,
             retouch: retouch::Jobs::new(window, &journal_directory(&session.projects, id))?,
@@ -562,6 +598,7 @@ fn activate(
         let _old_state = session.projects.inactive.insert(
             previous,
             Inactive {
+                missing: value(window, "originals-missing")?,
                 results: std::mem::take(&mut session.results),
                 selected: session.selected,
                 retouch: std::mem::replace(&mut session.retouch, next.retouch),
@@ -571,6 +608,7 @@ fn activate(
         session.retouch = next.retouch;
     }
     session.selected = None;
+    window.set_property("originals-missing", next.missing.into())?;
     session.results = next.results;
     session.resident_result = None;
     session.cpu_retry = None;
@@ -1364,7 +1402,11 @@ pub(super) fn save(session: &mut Session, window: &ComponentInstance, path: &Pat
         .collect::<Vec<_>>();
     let physical = pancake::result_export::validate_destination(&path, &originals)?;
     let replace = tab.location.as_ref() == Some(&physical) && !retouch_file(&physical)?;
-    write_document(&physical, &tab.document.encode()?, replace)?;
+    if let Err(error) = write_document(&physical, &tab.document.encode()?, replace) {
+        // A later save in another tab cannot authorize a previously failed close.
+        session.pending = None;
+        return pancake_workspace::recovery::save_failed(window, &error, false);
+    }
     session.projects.batch.locate(tab.id, physical.clone())?;
     super::gallery::remember_project(session, window, &physical);
     session.projects.persist(window)?;
@@ -1400,6 +1442,7 @@ pub(super) fn relink(session: &mut Session, window: &ComponentInstance, folder: 
     }
     let _valid = project.encode()?;
     session.projects.batch.relink(id, &replacements)?;
+    window.set_property("originals-missing", false.into())?;
     session.sources = Sources::from_recipe(&project.recipe);
     *session.projects.batch.project_mut(id)? = project;
     session.refresh_lists(window)?;

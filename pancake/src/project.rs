@@ -39,6 +39,35 @@ pub const MAX_DOCUMENT_BYTES: usize = 32 * 1024 * 1024;
 const MAX_VARIANTS: usize = 128;
 /// Distinguish stack recipes from editable Retouch workfiles and unrelated JSON.
 const PROJECT_FORMAT: &str = "pancake-stack-project/1";
+/// A recognized document from a newer version must never be treated as damaged.
+pub const NEWER_PROJECT: &str = "This project uses a newer format. Update Pancake to open it.";
+
+/// Minimal version probe for schemas this decoder cannot deserialize.
+#[derive(Deserialize)]
+struct ProjectHeader {
+    /// Only the version identifier is stable across project schemas.
+    format: String,
+}
+
+/// Consult the header only when regular validation fails, including unknown fields.
+fn project_error(bytes: &[u8], error: String) -> String {
+    let newer = bytes.len() <= MAX_DOCUMENT_BYTES
+        && serde_json::from_slice::<ProjectHeader>(bytes)
+            .ok()
+            .and_then(|header| {
+                header
+                    .format
+                    .strip_prefix("pancake-stack-project/")?
+                    .parse::<u32>()
+                    .ok()
+            })
+            .is_some_and(|version| version > 1);
+    if newer {
+        NEWER_PROJECT.to_owned()
+    } else {
+        error
+    }
+}
 
 /// One source in the project, including any excluded captures.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -460,8 +489,12 @@ impl Project {
     /// # Errors
     /// Returns an invalid, unsupported or oversized workfile.
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
-        let project: Self = decode(bytes).or_else(|error| legacy::import(bytes).ok_or(error))?;
-        project.validate()?;
+        let project: Self = decode(bytes)
+            .or_else(|error| legacy::import(bytes).ok_or(error))
+            .map_err(|error| project_error(bytes, error))?;
+        project
+            .validate()
+            .map_err(|error| project_error(bytes, error))?;
         Ok(project)
     }
 
