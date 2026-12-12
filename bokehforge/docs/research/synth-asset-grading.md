@@ -1,6 +1,6 @@
 # BokehForge Synth asset-grading rubric
 
-Rubric version `synth-asset-realism-v14`.
+Rubric version `synth-asset-realism-v15`.
 
 A perfect asset matches the original generation prompt and could pass for
 a photograph of the **same physical object from any direction** at the
@@ -70,8 +70,8 @@ Every invocation uses code `001`. Lock all technical
 assessments before consulting any blind result. Preserve input order,
 duplicates and failures. Continue past incomplete inputs. The manifest's
 `candidate` identifies PLY and backing mesh content. Reuse a technical
-assessment only when evidence and original prompt agree. A changed
-prompt requires a new assessment but never buys another blind trial.
+assessment only when rubric version, evidence and original prompt agree.
+A changed prompt requires a new assessment but never buys another blind trial.
 Each distinct candidate gets one blind result within the pool version.
 
 ## Technical review
@@ -93,31 +93,54 @@ Use the [scene rubric](synth-scene-grading.md) for a whole photograph.
 
 ### Adaptive evidence pass
 
+Before viewing, identify what would distinguish the requested subject
+from a similar one. Separate those defining features from other explicit
+requirements. For a broad prompt, keep the checks broad. Leave unspecified
+details open.
+
 1. **Watch the entire overview once.** Use native video understanding,
    frames only, 2 fps, 384 px short side. Follow all continuation pages
    unchanged for 32 samples at 0.00–15.50 s. If unavailable, follow
    odd views 001–063 in the thumbnail grid and note the fallback. Check
    the bottom pole in thumbnail 064 using only that region of the sheet.
-   Identify the least convincing angle
-   and note which defects are already visible at overview size.
-2. **Check the weakest angle at 1:1.** Use its numbered lossless view
-   (view number = 1 + 4 × seconds). When equally suspect, prefer the lower
-   number. For a clearly broken asset with a confirmed whole-object or
-   major component failure (0–35), stop if all six judgments are supported.
-3. **Check widely separated directions.** Use 005 from above, 035 near
-   the equator and 055 from below at 1:1. For a definite synthetic defect
-   (realism anchor ≤85), replace the closest of these three directions
-   with the weakest view already inspected. Otherwise check all three
-   in addition to the weakest angle. Never reopen an identical view.
-   Use the nearest view revealing an occluded feature when needed.
-4. **Verify potential high scores.** If the provisional technical score
-   could round to 95 or higher before any deduction or ceiling, inspect
-   both close-ups at native scale and check any unresolved angle, seam,
-   junction, fine structure or optical behavior in the 64 views. Confirm
-   both poles. Set `full_inspection=True` only after completing this pass,
-   including the three fixed views and weakest angle. Otherwise the ceiling
-   is 94. At any tier, resolve uncertainties that could change the grade
-   using only packet evidence.
+   Note defects visible at overview size. Choose the least convincing
+   sampled direction, preferring the lower view number on a tie
+   (view number = 1 + 4 × seconds, or 064 for the bottom pole).
+2. **Inspect three or four lossless views at 1:1.** Check the weakest
+   direction, then 005, 035 and 055. Open each native view only once.
+   Complete this step even when the first view reveals a major failure.
+3. **Reconcile the views before scoring.** Check each observable prompt
+   requirement against the whole object. Follow distinctive features
+   across angles, including where they disappear and reappear. Check
+   whether their extent, arrangement and relationships make sense. A
+   band may stop on the back, a pattern may repeat unexpectedly or one
+   feature may split into two. For counts, reconcile the total across
+   views and check the full extent of each instance. Distinguish genuine
+   omissions or duplicates from occlusion. Judge physical plausibility
+   even where the prompt leaves the design open.
+4. **Resolve specific uncertainties.** Assign provisional anchors. If two
+   anchors remain plausible for a criterion, identify the visible difference
+   that would decide between them. For example, would a second angle show
+   that the apparent gap is an opening or a dark patch? Check the most
+   revealing unused view, breaking ties by lower view number. Prioritize
+   the question with the largest potential effect on the technical score.
+   Reassess after each view. Stop as soon as no remaining view could
+   settle such a question or after **two extra views across all criteria**
+   in this step. Do not collect more examples of a confirmed defect.
+5. **Verify potential high scores.** If the resulting technical score is
+   at least 94.5 before deductions or ceilings, also inspect both close-ups
+   and views 001 and 064 at native scale. These mandatory checks are
+   outside the ordinary three-to-six-view budget. Recheck the subject
+   against the prompt and inspect fine detail, junctions and optical
+   behavior. If the score still qualifies, use up to two further numbered
+   views under the same decision rule as step 4. Set `full_inspection=True`
+   only after completing the high-score checks with no unresolved question
+   that could change an anchor. Otherwise the ceiling is 94.
+
+At the stopping point, score only substantiated defects. Note any remaining
+uncertainty in the private record. A hidden detail alone earns no penalty.
+If essential evidence is unavailable and you cannot support all six
+judgments, record `-1` and skip the blind trial for this input.
 
 ### Assign points
 
@@ -148,11 +171,11 @@ persistence. A single bad direction counts. Never interpolate.
 
 | Points | Realism, per criterion | Faithfulness to the original prompt |
 | ---: | --- | --- |
-| 0 | Total failure throughout the orbit. | Wrong primary subject or no recognizable requested subject. |
-| 10 | The subject as a whole breaks down from at least one direction but survives elsewhere. | Only the broad subject family matches. |
-| 20 | A defining physical requirement is absent or a major component is severely malformed. | A defining requirement is missing or contradicted. |
-| 35 | A major component is present but fails to resemble a credible counterpart. | Several substantial requirements are wrong. |
-| 50 | A substantial region or defining feature is visibly synthetic. | One substantial feature is wrong or absent. |
+| 0 | Total failure throughout the orbit. | The subject is unrecognizable or belongs to the wrong broad family. |
+| 10 | The subject as a whole breaks down from at least one direction but survives elsewhere. | Only the broad family matches. No distinctive feature identifies the requested kind. |
+| 20 | A defining physical requirement is absent or a major component is severely malformed. | The requested kind is recognizable, but a defining requirement is missing or contradicted. |
+| 35 | A major component is present but fails to resemble a credible counterpart. | Defining requirements hold, but at least two other substantial requirements are wrong. |
+| 50 | A substantial region or defining feature is visibly synthetic. | Defining requirements hold, but one other substantial requirement is wrong. |
 | 65 | A local synthetic defect is clear at overview size. | Multiple secondary features are wrong. |
 | 75 | Several definite synthetic cues are visible only at native scale. | One clear secondary mismatch. |
 | 85 | One definite, subtle synthetic cue at native scale. | Several minor departures. |
@@ -161,11 +184,26 @@ persistence. A single bad direction counts. Never interpolate.
 | 98 | Only a borderline suspicion under sustained scrutiny. | Only a borderline deviation. |
 | 100 | No identifiable departure from photographic reality. | All observable asset requirements are met. |
 
-A brass insert with a sealed through-bore earns 20 for construction even
-if the cylinder looks real. Reserve 10 for breakdown of the whole object,
-such as a body collapsing into a sheet. If a limb is merely hidden by
-the body, do not penalize it. If several claws visibly fuse at native
-scale use 75 for microstructure, or 85 for one isolated fused tip.
+### Distinguish identity from other requirements
+
+A defining requirement determines the requested kind, essential form or
+function. Other substantial requirements change its appearance or condition
+while preserving that identity. Count each independent mismatch once.
+For example, a material substitution can also change the color. Judge
+only distinctions the prompt calls for. A whole strawberry can fully
+satisfy “a strawberry” and still fail “half a strawberry.”
+
+| Faithfulness | Yellow-brass heat-set insert with opposed knurl bands, threaded through-bore and chamfered edges | Half a strawberry with a leafy green cap and visible dew drops |
+| ---: | --- | --- |
+| 10 | A smooth, solid brass cylinder. Size and color match, but no feature identifies an insert. | Half a generic berry with no distinctive strawberry features. |
+| 20 | Opposed knurls identify the insert, but a sealed bore prevents its defining use. | An unmistakable strawberry, still whole. |
+| 35 | Correct knurls and threaded passage, but a silver-colored finish and square edges. | A recognizable strawberry half missing both the cap and the dew. |
+| 50 | Only the silver-colored finish is wrong. | Only the leafy cap is missing. |
+
+Score construction independently. A sealed bore earns 20 for construction
+even when faithfulness is 10. A body collapsing into a sheet from one
+direction earns 10 for construction. For microstructure, use 75 for
+several visibly fused claws at native scale or 85 for one isolated fused tip.
 
 ## Technical score
 
@@ -290,11 +328,13 @@ are visible. For example, a grader might provide the following inputs.
 ```python
 points = dict(faithfulness=20, construction=20, geometry=65,
               microstructure=50, material=75, consistency=90)
-defects = ["001 and 064 show a sealed bore.", "035 shows scratches in place of knurling."]
+defects = ["005 and 055 show a sealed bore despite the opposed knurls.",
+           "035 shows several fused ridges within the upper band."]
 ```
 
-Keep the helper's returned record with the input position and packet
-directory. It includes the
+Keep the helper's returned record with the rubric version, input position
+and packet directory. Privately retain the weakest view, native views
+checked and a brief reason for each extra view. The helper returns the
 points, defects, technical score, ranking, probability, rank, deduction,
 ceiling and final integer. For an incomplete input, retain available
 observations and a short reason. Never replace missing evidence with a
