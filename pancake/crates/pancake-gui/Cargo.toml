@@ -42,5 +42,5 @@ x11rb = "=0.13.2"
 rfd = { version = "=0.18.0", default-features = false }
 
 [target.'cfg(all(windows, target_env = "msvc"))'.build-dependencies]
-find-msvc-tools = "=0.1.15"
+find-msvc-tools = "=0.1.17"
 image = { version = "=0.25.10", default-features = false, features = ["ico", "png"] }
