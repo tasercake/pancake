@@ -19,7 +19,7 @@ export function mountAccessibility(root, perform, key) {
             return perform(node.key, action, value);
         };
         if (node.activate) element.addEventListener("click", () => forward("activate"));
-        if (node.id?.startsWith("sample.open.")) {
+        if (node.id?.startsWith("sample.open.") || node.id?.startsWith("recent.open.")) {
             element.addEventListener("focus", () => forward("focus"));
         }
         if (node.set_value) bindValue(element, node.key);
