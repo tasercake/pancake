@@ -19,7 +19,21 @@ export function mountAccessibility(root, perform, key) {
             return perform(node.key, action, value);
         };
         if (node.activate) element.addEventListener("click", () => forward("activate"));
-        if (node.id?.startsWith("sample.open.") || node.id?.startsWith("recent.open.")) {
+        if (node.id?.startsWith("recent.open.")) {
+            const openMenu = event => {
+                const id = node.id.replace("recent.open.", "recent.more.");
+                const menu = document.querySelector(`[data-slint-id="${CSS.escape(id)}"]`);
+                if (menu) {
+                    event.preventDefault();
+                    menu.click();
+                }
+            };
+            element.addEventListener("contextmenu", openMenu);
+            element.addEventListener("keydown", event => {
+                if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) openMenu(event);
+            });
+        }
+        if (node.id?.startsWith("sample.open.") || node.id?.startsWith("recent.open.") || node.id?.startsWith("recent.more.")) {
             element.addEventListener("focus", () => forward("focus"));
         }
         if (node.set_value) bindValue(element, node.key);

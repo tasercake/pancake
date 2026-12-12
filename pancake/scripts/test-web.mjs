@@ -1397,6 +1397,7 @@ test("the browser's empty viewer offers every sample with a cover and opens orde
     await evaluate(`(async () => {
         await activate("sample.open.broken");
         await until(() => control("sample.status")?.textContent.includes("Could not download sample frame"));
+        if (!control("sample.retry-download")) throw new Error("Need an explicit retry after a failed download.");
         if (control("project.tab.2") || control("frames.count")?.textContent === "2 frames") {
             throw new Error("A failed download changed the project.");
         }
@@ -3713,6 +3714,132 @@ test("sponsor prompts count retained successes and honor an opt-out across reloa
         })()
     `);
     assert.equal(await evaluate('Boolean(control("sponsor.notice"))'), false);
+    assert.deepEqual(failures, []);
+});
+
+test("a cancelled recent read cannot open a late tab", {timeout:40000}, async t => {
+    const {evaluate, failures} = await openFixture(t, "window.showDirectoryPicker = async () => window.chosen;");
+    await evaluate(`(async () => {
+        const root = await navigator.storage.getDirectory();
+        window.chosen = await root.getDirectoryHandle("Remote", {create:true});
+        await chosen.getFileHandle("frame.png", {create:true});
+        await activate("viewer.open_folder");
+        await until(() => control("frames.count")?.textContent === "1 frame");
+        await activate("project.new");
+        await until(() => control("recent.open.1"));
+        const values = FileSystemDirectoryHandle.prototype.values;
+        FileSystemDirectoryHandle.prototype.values = async function*() {
+            await new Promise(resolve => window.releaseRead = resolve);
+            yield* values.call(this);
+        };
+        await activate("recent.open.1");
+        await until(() => control("recent.cancel") && window.releaseRead);
+        await activate("recent.cancel");
+        await until(() => control("viewer.open_folder")?.matches(":enabled"));
+        releaseRead();
+        await activate("recent.more.1");
+        await until(() => control("recent.remove"));
+        if (control("frames.count")?.textContent !== "0 frames" || control("dialog.error")) {
+            throw new Error("A cancelled read changed the project.");
+        }
+    })()`);
+    assert.deepEqual(failures, []);
+});
+
+test("a rejected project save preserves edits and offers a retry without exposing the system error", {timeout:40000}, async t => {
+    const { evaluate, failures } = await openFixture(t, `
+        window.showSaveFilePicker = async () => { throw new DOMException("private-write-456", "QuotaExceededError"); };
+    `);
+    await evaluate(`(async () => {
+        await loadFixtureFrames();
+        await complete(await stack());
+        await activateFile("project.save");
+        await until(() => control("dialog.error"));
+        const error = control("dialog.error").textContent;
+        if (!control("project.retry-save") || !unsaved() || !error.includes("space") || error.includes("private-write-456")) throw new Error(error);
+        await activate("dialog.error-details");
+        await until(() => control("dialog.error").textContent.includes("private-write-456"));
+    })()`);
+    assert.deepEqual(failures, []);
+});
+
+test("a damaged browser history leaves the import controls available", {timeout:40000}, async t => {
+    const {evaluate, failures} = await openFixture(t, `
+        const open = indexedDB.open.bind(indexedDB);
+        indexedDB.open = function(name,...args) {
+            if (name === "pancake-files") throw new DOMException("disabled", "SecurityError");
+            return open(name,...args);
+        };
+    `);
+    await evaluate('until(() => control("recent.notice") && control("viewer.open_files")?.matches(":enabled"))');
+    assert.deepEqual(failures, []);
+});
+
+test("a missing recent folder offers repair, removal and undo without losing other cards", { timeout: 40000 }, async t => {
+    const { evaluate, failures } = await openFixture(t, "window.showDirectoryPicker = async () => window.chosen;");
+    await evaluate(`(async () => {
+        const root = await navigator.storage.getDirectory();
+        const create = async name => {
+            window.chosen = await root.getDirectoryHandle(name, { create: true });
+            await chosen.getFileHandle("frame.png", { create: true });
+        };
+        await create("butterfly-1");
+        await activate("viewer.open_folder");
+        await until(() => control("frames.count")?.textContent === "1 frame");
+        await activate("project.new");
+        await until(() => control("recent.open.1"));
+        await root.removeEntry("butterfly-1", { recursive: true });
+        await activate("recent.open.1");
+        await until(() => control("recent.locate"));
+        if (control("dialog.error") || !control("recent.message")?.textContent.includes("find")) {
+            throw new Error("Missing folder should have a local recovery action.");
+        }
+        await activate("recent.details");
+        await until(() => control("recent.copy"));
+        await activate("recent.remove");
+        await until(() => !control("recent.open.1") && control("recent.undo"));
+        await activate("recent.undo");
+        await until(() => control("recent.open.1"));
+        control("recent.open.1").dispatchEvent(new KeyboardEvent("keydown", {key:"F10", shiftKey:true}));
+        await until(() => control("recent.locate"));
+        await create("butterfly-moved");
+        await activate("recent.locate");
+        await until(() => control("frames.count")?.textContent === "1 frame");
+        await activate("project.new");
+        await until(() => control("recent.open.2")?.getAttribute("aria-label") === "Open butterfly-moved");
+        if (control("recent.open.1")) throw new Error("Locate left a stale shortcut.");
+    })()`);
+    assert.deepEqual(failures, []);
+});
+
+test("permission errors offer a next step and keep diagnostics behind Details", { timeout: 40000 }, async t => {
+    const { evaluate, failures } = await openFixture(t, `
+        window.showDirectoryPicker = async () => { throw new DOMException("private-path-123", "NotAllowedError"); };
+    `);
+    await evaluate(`(async () => {
+        await activate("viewer.open_folder");
+        await until(() => control("dialog.error"));
+        const message = control("dialog.error").textContent;
+        if (message.includes("private-path-123") || !/permission|access/i.test(message)) throw new Error(message);
+        await activate("dialog.error-details");
+        await until(() => control("dialog.error").textContent.includes("private-path-123"));
+    })()`);
+    assert.deepEqual(failures, []);
+});
+
+test("folder import reports individual inaccessible photos and keeps the readable ones", { timeout: 40000 }, async t => {
+    const { evaluate, failures } = await openFixture(t, `
+        window.showDirectoryPicker = async () => ({ name: "test", async *values() {
+            yield {name:"one.png",kind:"file",getFile:async () => new File([await pixels()], "one.png")};
+            yield {name:"two.png",kind:"file",getFile:async () => {throw new DOMException("denied","NotAllowedError")}};
+        }});
+    `);
+    await evaluate(`(async () => {
+        await activate("viewer.open_folder");
+        await until(() => control("frames.count")?.textContent === "1 frame");
+        await until(() => document.body.textContent.includes("two.png"));
+        if (control("dialog.error")) throw new Error("Partial import blocked the whole folder");
+    })()`);
     assert.deepEqual(failures, []);
 });
 

@@ -37,6 +37,9 @@ pub fn ordinal(argument: Option<&Value>) -> UiResult<usize> {
 /// # Errors
 /// Returns a dynamic binding error.
 pub fn text(window: &ComponentInstance, name: &str, message: &str) -> UiResult {
+    if matches!(name, "error-message" | "delivery-error") {
+        return crate::recovery::report(window, name, message);
+    }
     window.set_property(name, SharedString::from(message).into())?;
     Ok(())
 }
@@ -153,6 +156,12 @@ pub struct FolderSkips {
     pub subfolders: usize,
     /// Previously generated images recognized by the active profile.
     pub exports: usize,
+    /// Number of inaccessible originals skipped during enumeration.
+    #[serde(default)]
+    pub unreadable: usize,
+    /// A bounded sample for review.
+    #[serde(default)]
+    pub failed: Vec<String>,
 }
 
 impl FolderSkips {
@@ -162,6 +171,9 @@ impl FolderSkips {
         let mut notes = Vec::new();
         if empty {
             notes.push("No supported source images in this folder.".to_owned());
+        }
+        if self.unreadable > 0 {
+            notes.push(format!("Skipped {} unreadable files ({}). Check permissions and reopen the folder to include them.", self.unreadable, self.failed.join(", ")));
         }
         match self.exports {
             0 => {}

@@ -1087,8 +1087,8 @@ pub(super) fn advance(session: &mut Session, window: &ComponentInstance) -> UiRe
                 Ok(written) => complete(session, window, &work.plan, written),
                 Err(error) if error == CANCELLED => text(window, "delivery-status", CANCELLED),
                 Err(error) if work.plan.prior.is_some() => {
-                    text(window, "retouch-status", &error)?;
-                    text(window, "stack-status", &error)
+                    text(window, "retouch-status", "Project save failed")?;
+                    pancake_workspace::recovery::save_failed(window, &error, true)
                 }
                 Err(error) => fail(window, &error),
             };

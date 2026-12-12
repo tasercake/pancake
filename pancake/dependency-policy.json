@@ -248,6 +248,11 @@
           "requirement": "^2.4.2"
         },
         {
+          "name": "inotify",
+          "version": "0.11.5",
+          "requirement": "^2"
+        },
+        {
           "name": "io-uring",
           "version": "0.7.16",
           "requirement": "^2"
@@ -256,6 +261,11 @@
           "name": "keyboard-types",
           "version": "0.8.3",
           "requirement": "^2"
+        },
+        {
+          "name": "kqueue-sys",
+          "version": "1.1.2",
+          "requirement": "^2.11.0"
         },
         {
           "name": "libredox",
@@ -276,6 +286,16 @@
           "name": "nix",
           "version": "0.31.4",
           "requirement": "^2.3.3"
+        },
+        {
+          "name": "notify",
+          "version": "8.2.2",
+          "requirement": "^2.7.0"
+        },
+        {
+          "name": "notify-types",
+          "version": "2.3.1",
+          "requirement": "^2"
         },
         {
           "name": "nvml-wrapper",
@@ -4521,13 +4541,13 @@
           "requirement": "^0.61"
         },
         {
-          "name": "cubecl-monitoring",
-          "version": "0.11.4",
+          "name": "ctrlc",
+          "version": "3.5.4",
           "requirement": "^0.61"
         },
         {
-          "name": "ctrlc",
-          "version": "3.5.4",
+          "name": "cubecl-monitoring",
+          "version": "0.11.4",
           "requirement": "^0.61"
         },
         {
@@ -4561,9 +4581,19 @@
           "requirement": "^0.61"
         },
         {
+          "name": "mio",
+          "version": "1.2.6",
+          "requirement": "^0.61"
+        },
+        {
           "name": "muda",
           "version": "0.21.2",
           "requirement": ">=0.60, <=0.61"
+        },
+        {
+          "name": "notify",
+          "version": "8.2.2",
+          "requirement": "^0.61"
         },
         {
           "name": "nu-ansi-term",

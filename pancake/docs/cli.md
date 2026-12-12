@@ -149,6 +149,12 @@ see the recorded fit and crop.
 
 ## Work with projects and queues
 
+Use `pancake-cli project inspect` to check a workfile without modifying it.
+If the project uses a newer format, update Pancake before reopening it.
+For a damaged file, keep the original and try a backup. Gallery shortcuts
+and their thumbnails belong to the graphical workspace. Removing one has
+no effect on files passed to the CLI.
+
 New renders recorded in a project use UTC completion timestamps. Queue retries use the project’s current photos and settings.
 
 Use `project create` to save an ordered bracket before rendering. Open these

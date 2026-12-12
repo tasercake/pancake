@@ -27,7 +27,7 @@ use super::history::RecentFolders;
 use super::panel::{self, Picker};
 use super::preview::{Cache, ImageKey, Preview, covers, effect_image};
 use super::show_error;
-use super::sources::{Sources, folder_files};
+use super::sources::Sources;
 use super::wiggle::WiggleFrames;
 use super::{contract, desktop_menu, sponsor};
 
@@ -147,6 +147,8 @@ enum FileRequest {
     OpenFiles,
     /// Import accepted folder contents.
     OpenFolder,
+    /// Replace a shortcut only after successfully opening its new target.
+    Locate(i64),
     /// Import a parent folder into separate bracket tabs.
     ImportBrackets,
     /// Write the exact current recipe to this location.
@@ -527,6 +529,7 @@ impl Session {
         #[cfg(target_os = "linux")]
         self.finish_menu(window)?;
         self.finish_file_panel(window)?;
+        gallery::finish(self, window)?;
         delivery::advance(self, window)
     }
 
@@ -631,7 +634,8 @@ impl Session {
                 add_sources(self, window, &paths)?;
                 remember_inputs(self, window, &paths)
             }
-            FileRequest::OpenFolder => import_chosen_folder(self, window, first),
+            FileRequest::OpenFolder => gallery::start(self, window, None, first, false),
+            FileRequest::Locate(id) => gallery::locate(self, window, id, first),
             FileRequest::ImportBrackets => projects::import(self, window, first),
             FileRequest::SaveProject => projects::save(self, window, first).inspect_err(|_| {
                 self.pending = None;
@@ -710,6 +714,14 @@ pub fn configure(
         );
         projects::State::blank(&profile.join("session-recovery"))
     });
+    let history = RecentFolders::open(profile).or_else(|_| {
+        let _notice = view::text(
+            window,
+            "history-notice",
+            "Recent history is unavailable. You can still open and save projects.",
+        );
+        RecentFolders::temporary(profile)
+    })?;
     let mut session = Session {
         sources: Sources::default(),
         worker: stack_worker(window, options)?,
@@ -720,7 +732,7 @@ pub fn configure(
         results: Vec::new(),
         projects,
         retouch: retouch::Jobs::new(window, profile)?,
-        history: RecentFolders::open(profile)?,
+        history,
         gallery: gallery::Decoder::new(window, profile)?,
         samples: samples::Samples::default(),
         sponsor: sponsor::Prompt::active(profile)?,
@@ -801,6 +813,7 @@ fn register_workspace_actions(
         ("retry-samples", samples::retry),
         ("close-samples", samples::close),
         ("open-history", gallery::open),
+        ("recent-command", gallery::command),
         ("request-recents", gallery::request),
         ("import-folder", import_folder),
         ("remove-sources", remove_sources),
@@ -1122,16 +1135,21 @@ fn import_chosen_folder(
     session: &mut Session,
     window: &ComponentInstance,
     folder: &Path,
+    imported: &crate::sources::FolderImport,
 ) -> UiResult {
-    let imported = folder_files(folder, session.history.profile())?;
     if imported.files.is_empty() {
         return Err(imported.skipped.message(true).into());
     }
     projects::open_folder(session, window, folder, &imported.files)?;
-    session
+    if session
         .history
-        .folder(folder, imported.files.first().map(PathBuf::as_path))?;
-    render_recent(window, &session.history)?;
+        .folder(folder, imported.files.first().map(PathBuf::as_path))
+        .is_err()
+    {
+        gallery::notice(window);
+    } else {
+        render_recent(window, &session.history)?;
+    }
     view::text(
         window,
         "source-import-status",
@@ -1691,7 +1709,12 @@ fn apply_transition(
 ///
 /// Returns a dynamic binding error.
 fn render_recent(window: &ComponentInstance, history: &RecentFolders) -> UiResult {
-    window.set_property("recent-count", history.count()?.into())?;
+    let count = if history.persistent() {
+        history.count()?
+    } else {
+        0_i32
+    };
+    window.set_property("recent-count", count.into())?;
     let entries = history.entries();
     let names = entries
         .iter()
@@ -1727,7 +1750,9 @@ fn remember_inputs(
         .filter_map(|path| path.parent().map(Path::to_path_buf))
         .collect();
     for folder in current {
-        session.history.remember(&folder)?;
+        if session.history.remember(&folder).is_err() {
+            gallery::notice(window);
+        }
     }
     render_recent(window, &session.history)
 }
@@ -1744,7 +1769,7 @@ fn open_recent(session: &mut Session, window: &ComponentInstance, args: &[Value]
         .get(ordinal(args.first())?)
         .cloned()
         .ok_or("The recent folder was removed.")?;
-    import_chosen_folder(session, window, &path)
+    gallery::start(session, window, None, &path, false)
 }
 
 /// Reset only the active profile's real folder history.
@@ -1754,6 +1779,8 @@ fn open_recent(session: &mut Session, window: &ComponentInstance, args: &[Value]
 /// Returns persistence or view errors.
 fn clear_recent(session: &mut Session, window: &ComponentInstance, _: &[Value]) -> UiResult {
     session.history.clear()?;
+    session.gallery.removed = None;
+    view::text(window, "recent-removed", "")?;
     render_recent(window, &session.history)
 }
 

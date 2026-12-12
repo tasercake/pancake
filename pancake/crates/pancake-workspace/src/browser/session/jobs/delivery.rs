@@ -879,7 +879,10 @@ impl Jobs {
         if quick_project {
             let message = match outcome {
                 DeliveryOutcome::Cancelled => "Save cancelled.".into(),
-                DeliveryOutcome::Failed => format!("{detail} Use Save As to choose a destination."),
+                DeliveryOutcome::Failed => {
+                    crate::recovery::save_failed(window, detail, true)?;
+                    "Project save failed".into()
+                }
                 DeliveryOutcome::Saved => format!("Saved {detail}"),
                 DeliveryOutcome::SavedLocal => {
                     "Saved in this browser. Use Save As for a copy.".into()

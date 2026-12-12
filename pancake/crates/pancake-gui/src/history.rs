@@ -4,7 +4,7 @@ use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension as _, params};
 
 /// Limit unsupported legacy profiles before allocating for JSON parsing.
 const MAX_BYTES: usize = 65_536;
@@ -58,12 +58,37 @@ impl RecentFolders {
     /// Returns invalid legacy data or profile storage errors.
     pub fn open(profile: &Path) -> io::Result<Self> {
         fs::create_dir_all(profile)?;
-        let mut db = Connection::open(profile.join(DATABASE)).map_err(io::Error::other)?;
+        Self::initialize(
+            profile,
+            Connection::open(profile.join(DATABASE)).map_err(io::Error::other)?,
+            true,
+        )
+    }
+
+    /// Keep opening files possible even with a damaged history database.
+    /// # Errors
+    /// Returns a SQLite initialization error.
+    pub(super) fn temporary(profile: &Path) -> io::Result<Self> {
+        Self::initialize(
+            profile,
+            Connection::open_in_memory().map_err(io::Error::other)?,
+            false,
+        )
+    }
+
+    /// Initialize auxiliary indexes once, without touching offline media.
+    /// # Errors
+    /// Returns a database migration error.
+    fn initialize(profile: &Path, mut db: Connection, persistent: bool) -> io::Result<Self> {
         let tx = db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(io::Error::other)?;
         if !tx.table_exists(None, "visits").map_err(io::Error::other)? {
-            let paths = read(profile)?;
+            let paths = if persistent {
+                read(profile)?
+            } else {
+                Vec::new()
+            };
             tx.execute_batch(
                 "CREATE TABLE visits(
                 id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT UNIQUE NOT NULL,
@@ -76,6 +101,30 @@ impl RecentFolders {
                     .execute(
                         "INSERT INTO visits(path,project) VALUES(?1,0)",
                         [path.to_string_lossy()],
+                    )
+                    .map_err(io::Error::other)?;
+            }
+        }
+        if !tx
+            .table_exists(None, "previews")
+            .map_err(io::Error::other)?
+        {
+            tx.execute_batch("ALTER TABLE visits ADD COLUMN name TEXT;
+                CREATE INDEX names ON visits(name);
+                CREATE TABLE previews(path TEXT UNIQUE, width INTEGER, height INTEGER, pixels BLOB, stamp TEXT);")
+                .map_err(io::Error::other)?;
+            let mut query = tx
+                .prepare("SELECT path FROM visits")
+                .map_err(io::Error::other)?;
+            for row in query
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(io::Error::other)?
+            {
+                let path = row.map_err(io::Error::other)?;
+                let _updated = tx
+                    .execute(
+                        "UPDATE visits SET name=?1 WHERE path=?2",
+                        params![basename(Path::new(&path)), path],
                     )
                     .map_err(io::Error::other)?;
             }
@@ -99,6 +148,11 @@ impl RecentFolders {
     /// Profile for recognizing previous exports.
     pub(super) fn profile(&self) -> &Path {
         &self.profile
+    }
+
+    /// Background readers can share only a persistent database.
+    pub(super) fn persistent(&self) -> bool {
+        self.db.path().is_some_and(|path| !path.is_empty())
     }
 
     /// Total scroll extent, independent of the menu limit.
@@ -189,8 +243,8 @@ impl RecentFolders {
         let path = path
             .to_str()
             .ok_or_else(|| io::Error::new(ErrorKind::InvalidData, "Invalid history path."))?;
-        let statement = "INSERT OR REPLACE INTO visits(path,project,source,result)
-            VALUES(?1,?2,?3,CASE WHEN ?2 THEN ?4 ELSE (SELECT result FROM visits WHERE path=?1) END)";
+        let statement = "INSERT OR REPLACE INTO visits(path,project,source,result,name)
+            VALUES(?1,?2,?3,CASE WHEN ?2 THEN ?4 ELSE (SELECT result FROM visits WHERE path=?1) END,?5)";
         let _added = self
             .db
             .execute(
@@ -199,7 +253,8 @@ impl RecentFolders {
                     path,
                     project,
                     source.and_then(Path::to_str),
-                    result.and_then(Path::to_str)
+                    result.and_then(Path::to_str),
+                    basename(Path::new(path))
                 ],
             )
             .map_err(io::Error::other)?;
@@ -220,6 +275,143 @@ impl RecentFolders {
         Ok(())
     }
 
+    /// A relocated item supersedes a shortcut only after a successful history write.
+    pub(super) fn replaced(&self, id: i64, path: &Path) -> bool {
+        self.lookup(id).is_ok()
+            && path.canonicalize().is_ok_and(|target| {
+                self.db
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM visits WHERE path=?1 AND id<>?2)",
+                        params![target.to_str(), id],
+                        |row| row.get::<_, bool>(0),
+                    )
+                    .unwrap_or(false)
+            })
+    }
+
+    /// Determine just enough of the parent path to distinguish equal basenames.
+    /// # Errors
+    /// Returns a failed name lookup.
+    pub(super) fn caption(&self, item: &Visit) -> io::Result<String> {
+        let kind = if item.project { "Project" } else { "Folder" };
+        let mut query = self
+            .db
+            .prepare("SELECT path FROM visits WHERE name=?1 AND id<>?2 LIMIT 33")
+            .map_err(io::Error::other)?;
+        let peers = query
+            .query_map(params![basename(&item.path), item.id], |row| {
+                row.get::<_, String>(0)
+            })
+            .map_err(io::Error::other)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(io::Error::other)?;
+        if peers.is_empty() {
+            return Ok(kind.to_owned());
+        }
+        let Some(parent) = item.path.parent() else {
+            return Ok(kind.to_owned());
+        };
+        let mut suffix = PathBuf::new();
+        for part in parent.components().rev() {
+            suffix = if suffix.as_os_str().is_empty() {
+                PathBuf::from(part.as_os_str())
+            } else {
+                Path::new(part.as_os_str()).join(suffix)
+            };
+            if peers.len() < 33
+                && !peers.iter().any(|p| {
+                    Path::new(p)
+                        .parent()
+                        .is_some_and(|other| other.ends_with(&suffix))
+                })
+            {
+                break;
+            }
+        }
+        Ok(format!("{kind} · {}", suffix.display()))
+    }
+
+    /// Remove a specific identity. Never modify user files.
+    /// # Errors
+    /// Returns a stale identity or failed transaction.
+    pub(super) fn remove(&mut self, id: i64) -> io::Result<Visit> {
+        let item = self.lookup(id)?;
+        let tx = self.db.transaction().map_err(io::Error::other)?;
+        let _pixels = tx
+            .execute(
+                "DELETE FROM previews WHERE path=(SELECT path FROM visits WHERE id=?1)",
+                [id],
+            )
+            .map_err(io::Error::other)?;
+        let _deleted = tx
+            .execute("DELETE FROM visits WHERE id=?1", [id])
+            .map_err(io::Error::other)?;
+        tx.commit().map_err(io::Error::other)?;
+        self.refresh()?;
+        Ok(item)
+    }
+
+    /// Restore the exact prior order unless a newer visit supersedes this one.
+    /// # Errors
+    /// Returns a failed database operation.
+    pub(super) fn undo(&mut self, item: &Visit) -> io::Result<()> {
+        let _restored = self.db.execute("INSERT OR IGNORE INTO visits(id,path,project,source,result,name) VALUES(?1,?2,?3,?4,?5,?6)",
+            params![item.id,item.path.to_str(),item.project,item.source.as_deref().and_then(Path::to_str),
+                item.result.as_deref().and_then(Path::to_str),basename(&item.path)]).map_err(io::Error::other)?;
+        self.refresh()
+    }
+
+    /// Reject oversized or malformed cache rows before creating an image.
+    pub(super) fn cached(&self, item: &Visit) -> Option<crate::preview::PreviewRaster> {
+        self.db.query_row("SELECT width,height,pixels FROM previews WHERE path=?1 AND width BETWEEN 1 AND 480 AND height BETWEEN 1 AND 480 AND length(pixels)=width*height*4",
+            [item.path.to_str()], |row| Ok(crate::preview::PreviewRaster::cached(row.get(0)?,row.get(1)?,row.get_ref(2)?.as_blob()?)))
+            .optional().ok().flatten().flatten()
+    }
+
+    /// Explicit refresh invalidates the timestamp while preserving the last good picture.
+    /// # Errors
+    /// Returns an unavailable cache.
+    pub(super) fn invalidate(&self, id: i64) -> rusqlite::Result<()> {
+        let _invalidated = self.db.execute(
+            "UPDATE previews SET stamp=NULL WHERE path=(SELECT path FROM visits WHERE id=?1)",
+            [id],
+        )?;
+        Ok(())
+    }
+
+    /// Check source identity only on a decoder thread, never while listing cards.
+    pub(super) fn fresh(&self, item: &Visit) -> bool {
+        let stamp = fingerprint(item);
+        self.db
+            .query_row(
+                "SELECT stamp FROM previews WHERE path=?1",
+                [item.path.to_str()],
+                |row| row.get::<_, String>(0),
+            )
+            .is_ok_and(|stored| stored == stamp)
+    }
+
+    /// Keep at most 128 small display rasters. Late reads cannot resurrect history.
+    /// # Errors
+    /// Returns a cache write failure.
+    pub(super) fn cache(
+        &self,
+        id: i64,
+        raster: &crate::preview::PreviewRaster,
+    ) -> rusqlite::Result<()> {
+        let (width, height, pixels) = raster.samples();
+        if width.max(height) > 480 {
+            return Ok(());
+        }
+        let Ok(item) = self.lookup(id) else {
+            return Ok(());
+        };
+        let stamp = fingerprint(&item);
+        let _written = self.db.execute("INSERT OR REPLACE INTO previews(path,width,height,pixels,stamp) SELECT path,?1,?2,?3,?5 FROM visits WHERE id=?4", params![width,height,pixels,id,stamp])?;
+        let _trimmed = self.db.execute("DELETE FROM previews WHERE rowid IN (SELECT rowid FROM previews ORDER BY rowid DESC LIMIT -1 OFFSET 128)", [])?;
+        Ok(())
+    }
+
     /// Clear both kinds of visit without touching the actual photos or projects.
     /// # Errors
     /// Returns profile-write errors without changing the menu on failure.
@@ -228,7 +420,11 @@ impl RecentFolders {
         let _removed = tx
             .execute("DELETE FROM visits", [])
             .map_err(io::Error::other)?;
-        if let Err(error) = fs::remove_file(self.profile.join(HISTORY))
+        let _pixels = tx
+            .execute("DELETE FROM previews", [])
+            .map_err(io::Error::other)?;
+        if tx.path().is_some_and(|path| !path.is_empty())
+            && let Err(error) = fs::remove_file(self.profile.join(HISTORY))
             && error.kind() != ErrorKind::NotFound
         {
             return Err(error);
@@ -257,6 +453,28 @@ impl RecentFolders {
             .map_err(io::Error::other)?;
         Ok(())
     }
+}
+
+/// Compare immutable render and first-source metadata before re-decoding either.
+fn fingerprint(item: &Visit) -> String {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = std::hash::DefaultHasher::new();
+    for path in [Some(&item.path), item.result.as_ref(), item.source.as_ref()]
+        .into_iter()
+        .flatten()
+    {
+        path.hash(&mut hasher);
+        if let Ok(metadata) = path.metadata() {
+            metadata.len().hash(&mut hasher);
+            metadata.modified().ok().hash(&mut hasher);
+        }
+    }
+    hasher.finish().to_string()
+}
+
+/// Name used for indexed disambiguation.
+fn basename(path: &Path) -> Option<&str> {
+    path.file_name().and_then(std::ffi::OsStr::to_str)
 }
 
 /// Read only an absolute, unique, bounded collection of paths.
@@ -433,6 +651,63 @@ mod tests {
         check(
             RecentFolders::open(profile)?.count()? == 0,
             "cleared visits stay cleared",
+        )
+    }
+
+    /// Removal is reversible without changing recency or deleting files.
+    /// # Errors
+    /// Returns a fixture or history error.
+    #[test]
+    fn reversible_shortcuts_and_distinct_labels() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut history = RecentFolders::open(temp.path())?;
+        for parent in ["macros", "archive"] {
+            let path = temp.path().join(parent).join("ant-2");
+            fs::create_dir_all(&path)?;
+            history.remember(&path)?;
+        }
+        let older = history.lookup(1)?;
+        check(
+            history.caption(&older)?.contains("macros"),
+            "parent disambiguates",
+        )?;
+        let removed = history.remove(1)?;
+        check(
+            history.count()? == 1_i32 && older.path.is_dir(),
+            "shortcut only",
+        )?;
+        history.undo(&removed)?;
+        check(history.lookup(1)?.path == older.path, "original order")?;
+        history.remember(&older.path)?;
+        history.undo(&removed)?;
+        check(history.count()? == 2, "undo never duplicates a later visit")
+    }
+
+    /// Previews are disposable. Eviction leaves every shortcut intact.
+    /// # Errors
+    /// Returns a failed SQLite operation or a broken retention guarantee.
+    #[test]
+    fn preview_cache_is_bounded_and_survives_reopening() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut history = RecentFolders::open(temp.path())?;
+        let raster = crate::preview::PreviewRaster::cached(1, 1, &[1, 2, 3, 255])
+            .ok_or_else(|| io::Error::other("invalid fixture"))?;
+        for id in 1_i64..=129 {
+            history.record(&temp.path().join(id.to_string()), false, None, None)?;
+            history.cache(id, &raster).map_err(io::Error::other)?;
+        }
+        let history = RecentFolders::open(temp.path())?;
+        check(
+            history.cached(&history.lookup(1)?).is_none(),
+            "evicted oldest",
+        )?;
+        check(
+            history.cached(&history.lookup(129)?).is_some(),
+            "persisted newest",
+        )?;
+        check(
+            crate::preview::PreviewRaster::cached(20, 30, &[0; 4]).is_none(),
+            "reject truncated pixels",
         )
     }
 

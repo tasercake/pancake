@@ -355,7 +355,124 @@ struct FileMenuEntry {
 
 struct ProjectTab { id: int, title: string, selected: bool }
 struct ProjectResult { name: string, settings: string, image: int, can-rebuild: bool }
-struct GalleryOption { id: string, title: string, detail: string, cover: image }
+struct GalleryOption {
+    id: string, title: string, detail: string, cover: image, project: bool,
+    location: string, condition: string, explanation: string, diagnostic: string,
+}
+
+component CopyDetails inherits ViewCommand {
+    in property <string> diagnostic;
+    text: "Copy details";
+    clipboard := TextInput {
+        width: 0px;
+        height: 0px;
+        read-only: true;
+        text: root.diagnostic;
+        accessible-role: none;
+    }
+    clicked => { clipboard.select-all(); clipboard.copy(); }
+}
+
+component RecentActions inherits Rectangle {
+    in property <GalleryOption> item;
+    in property <string> message;
+    in property <string> diagnostic;
+    in property <bool> desktop;
+    callback action(string);
+    in property <string> alternative;
+    private property <bool> expanded;
+    border-radius: 4px;
+    border-color: Desk.boundary;
+    border-width: 1px;
+    background: Desk.pane;
+    accessible-role: groupbox;
+    accessible-label: "Options for " + root.item.title;
+    accessible-id: "recent.actions";
+    TouchArea {}
+    preferred-height: contents.preferred-height + 4px;
+    ScrollView {
+        x: 2px; y: 2px;
+        width: parent.width - 4px; height: parent.height - 4px;
+        content-width: self.visible-width;
+        horizontal-scrollbar-policy: always-off;
+        contents := VerticalLayout {
+            padding: 8px;
+            spacing: 4px;
+            HorizontalLayout {
+                DeskText {
+                    text: root.item.title;
+                    overflow: elide;
+                    font-size: 15px;
+                    font-weight: 600;
+                    horizontal-stretch: 1;
+                }
+                ViewCommand {
+                    glyph: Glyph.close;
+                    flat: true;
+                    accessible-id: "recent.close";
+                    accessible-label: "Close recent item options";
+                    clicked => { root.action("close"); }
+                }
+            }
+            if root.message != "": DeskText {
+                text: root.message;
+                accessible-id: "recent.message";
+                accessible-live-region: polite;
+                wrap: word-wrap;
+            }
+            if root.alternative != "": ViewCommand {
+                text: root.alternative == "brackets" ? "Import bracket folders…" : "Open files…";
+                accessible-id: "recent.alternative";
+                clicked => { root.action(root.alternative); }
+            }
+            retry := ViewCommand {
+                text: root.message == "" ? "Open" : root.item.condition == "Access required" ? "Grant access…" : "Try again";
+                accessible-id: "recent.retry";
+                primary: root.message != "" && root.item.condition != "Location missing";
+                clicked => { root.action("retry"); }
+            }
+            ViewCommand {
+                text: root.item.project ? "Locate project…" : "Locate folder…";
+                accessible-id: "recent.locate";
+                primary: root.item.condition == "Location missing";
+                clicked => { root.action("locate"); }
+            }
+            if root.desktop: ViewCommand {
+                text: "Show in folder";
+                flat: true;
+                accessible-id: "recent.reveal";
+                clicked => { root.action("reveal"); }
+            }
+            ViewCommand {
+                text: "Refresh thumbnail";
+                flat: true;
+                accessible-id: "recent.refresh";
+                clicked => { root.action("refresh"); }
+            }
+            ViewCommand {
+                text: "Remove from recents";
+                flat: true;
+                accessible-id: "recent.remove";
+                clicked => { root.action("remove"); }
+            }
+            if root.diagnostic != "": ViewCommand {
+                text: root.expanded ? "Hide details" : "Details";
+                accessible-id: "recent.details";
+                clicked => { root.expanded = !root.expanded; }
+            }
+            if root.expanded: DeskText {
+                text: root.diagnostic;
+                color: Desk.secondary;
+                wrap: char-wrap;
+            }
+            if root.expanded: CopyDetails {
+                diagnostic: root.diagnostic;
+                accessible-id: "recent.copy";
+            }
+        }
+    }
+    init => { retry.focus-command(); }
+}
 
 // The whole cover and caption open the same project by pointer or keyboard.
 component GalleryCard inherits FocusScope {
@@ -371,15 +488,21 @@ component GalleryCard inherits FocusScope {
     in property <length> cover-height;
     callback open();
     callback reveal();
+    callback menu();
+    out property <bool> hovered: hit.has-hover;
+    in property <int> return-serial;
+    in property <string> return-id;
+    changed return-serial => { if self.accessible-id == root.return-id { self.focus(); } }
 
     accessible-role: button;
     accessible-id: (root.sample ? "sample.open." : "recent.open.") + root.option.id;
     accessible-label: "Open " + root.option.title;
-    accessible-description: (root.sample ? "Sample · " : "") + root.option.detail;
+    accessible-description: (root.sample ? "Sample · " : "") + root.option.detail + (root.option.condition == "" ? "" : " · " + root.option.condition);
     accessible-enabled: root.enabled;
     accessible-action-default => { if root.enabled { root.open(); } }
     changed has-focus => { if self.has-focus { root.reveal(); } }
     key-pressed(event) => {
+        if !root.sample && event.modifiers.shift && event.text == Key.F10 { root.menu(); return accept; }
         if event.text == Key.Return || event.text == Key.Space {
             root.open();
             return accept;
@@ -404,6 +527,32 @@ component GalleryCard inherits FocusScope {
                     source: root.option.cover;
                     image-fit: contain;
                     accessible-role: none;
+                }
+                if root.option.cover.width == 0: Rectangle {
+                    width: 32px; height: 32px;
+                    IconLine {
+                        width: 32px; height: 32px;
+                        stroke: Desk.secondary;
+                        commands: root.option.condition == "" ? "M4 12H6M11 12H13M18 12H20"
+                            : "M3 4H21V20H3ZM3 16L9 10L15 16L18 13L21 16M15 8H16";
+                    }
+                }
+                if !root.sample && root.option.explanation != "": Rectangle {
+                    background: #00000066;
+                    Rectangle {
+                        x: 8px; y: 8px;
+                        border-radius: 4px; width: 26px; height: 26px;
+                        background: #151515df;
+                        IconLine {
+                            x: 5px; y: 5px;
+                            stroke: #ffffff;
+                            stroke-width: 1.6px;
+                            commands: root.option.condition == "Access required" ? "M5 10H19V21H5ZM8 10V7A4 4 0 0 1 16 7V10M12 14V17"
+                                : root.option.condition == "Location missing" ? "M8 10L5 13A4 4 0 0 0 11 19L14 16M16 14L19 11A4 4 0 0 0 13 5L10 8M3 3L21 21"
+                                : root.option.condition == "Storage offline" ? "M3 14L6 5H18L21 14V20H3ZM3 14H21M6 17H8M16 17H18"
+                                : "M12 3L22 21H2ZM12 9V14M12 17V18";
+                        }
+                    }
                 }
                 if root.sample: Rectangle {
                     x: parent.width - self.width - 8px;
@@ -444,7 +593,7 @@ component GalleryCard inherits FocusScope {
                     accessible-role: none;
                 }
                 DeskText {
-                    text: root.option.detail;
+                    text: root.option.condition != "" && (hit.has-hover || root.has-focus) ? root.option.condition : root.option.detail;
                     color: Desk.secondary;
                     font-size: root.width < 184px ? 10px : 11px;
                     wrap: word-wrap;
@@ -457,8 +606,11 @@ component GalleryCard inherits FocusScope {
         enabled: root.enabled;
         mouse-cursor: MouseCursor.pointer;
         clicked => { root.open(); }
+        pointer-event(event) => {
+            if !root.sample && event.button == PointerEventButton.right && event.kind == PointerEventKind.down { root.menu(); }
+        }
     }
-    Tooltip { text: @markdown("\{root.accessible-label}"); }
+    Tooltip { text: @markdown("\{root.option.location != "" ? root.option.location : root.accessible-label}"); }
 }
 
 component Gallery inherits VerticalLayout {
@@ -470,7 +622,10 @@ component Gallery inherits VerticalLayout {
     in property <int> recent-start;
     in property <[GalleryOption]> recents;
     callback request(int, int);
-    callback reopen(string);
+    callback choose(GalleryOption, length, length, bool);
+    in property <int> return-serial;
+    in property <string> return-id;
+    private property <string> last-sample;
     callback files();
     callback folder();
 
@@ -601,18 +756,39 @@ component Gallery inherits VerticalLayout {
                 background: Desk.divider;
             }
         }
-        for option[index] in root.recents: GalleryCard {
-            position: root.recent-start + 1 + index;
-            columns: root.columns;
-            gap: root.gap;
-            row-start: root.row-start;
+        for option[index] in root.recents: Rectangle {
+            x: root.row-start + mod(root.recent-start + 1 + index, root.columns) * (root.card-width + root.gap);
+            y: floor((root.recent-start + 1 + index) / root.columns) * (root.card-height + root.gap);
             width: root.card-width;
             height: root.card-height;
-            option: option;
-            cover-height: root.cover-height;
-            enabled: root.enabled;
-            open => { root.reopen(option.id); }
-            reveal => { root.reveal-card(self.y); }
+            card := GalleryCard {
+                return-serial: root.return-serial;
+                return-id: root.return-id;
+                x: 0px; y: 0px;
+                position: root.recent-start + 1 + index;
+                columns: root.columns;
+                gap: root.gap;
+                row-start: root.row-start;
+                width: root.card-width;
+                height: root.card-height;
+                option: option;
+                cover-height: root.cover-height;
+                enabled: root.enabled;
+                open => { root.choose(option, self.absolute-position.x, self.absolute-position.y, option.explanation != ""); }
+                menu => { root.choose(option, self.absolute-position.x, self.absolute-position.y, true); }
+                reveal => { root.reveal-card(parent.y); }
+            }
+            ViewCommand {
+                width: 32px; height: 30px;
+                x: parent.width - 40px; y: 8px;
+                opacity: card.hovered || card.has-focus || self.hovered || self.focused ? 1 : 0;
+                enabled: root.enabled;
+                text: "…";
+                accessible-id: "recent.more." + option.id;
+                accessible-label: "Options for " + option.title;
+                changed focused => { if self.focused { root.reveal-card(parent.y); } }
+                clicked => { root.choose(option, card.absolute-position.x, card.absolute-position.y, true); }
+            }
         }
         for option[index] in root.options: GalleryCard {
             position: root.sample-start + index;
@@ -625,7 +801,7 @@ component Gallery inherits VerticalLayout {
             option: option;
             cover-height: root.cover-height;
             enabled: root.enabled;
-            open => { root.open(option.id); }
+            open => { root.last-sample = option.id; root.open(option.id); }
             reveal => { root.reveal-card(self.y); }
         }
     }
@@ -636,6 +812,14 @@ component Gallery inherits VerticalLayout {
         wrap: word-wrap;
         accessible-id: "sample.status";
         accessible-live-region: polite;
+    }
+    if root.download-status != "" && root.enabled && root.last-sample != "": HorizontalLayout {
+        alignment: center;
+        ViewCommand {
+            text: "Retry download";
+            accessible-id: "sample.retry-download";
+            clicked => { root.open(root.last-sample); }
+        }
     }
     if root.options.length == 0 && !root.catalog-loading: HorizontalLayout {
         alignment: center;
@@ -3210,13 +3394,37 @@ export component Workspace inherits Window {
         revision: root.history-revision,
     };
     changed requested-band => {
-        if root.show-samples-in-viewer { root.request-recents(root.requested-band.first, root.requested-band.end); }
+        root.request-recents(root.requested-band.first, root.requested-band.end);
+    }
+    public function refresh-recents() {
+        if root.show-samples-in-viewer && root.recent-panel == "" { root.history-revision += 1; }
     }
     changed show-samples-in-viewer => {
-        if !root.show-samples-in-viewer { root.recent-band = {first: 0, end: 0}; }
+        if !root.show-samples-in-viewer { root.recent-panel = ""; root.recent-band = {first: 0, end: 0}; }
     }
     callback request-recents(int, int);
     callback open-history(string);
+    callback recent-command(string, string);
+    in-out property <string> recent-panel;
+    in-out property <string> recent-message;
+    in-out property <string> recent-alternative;
+    in-out property <string> recent-details;
+    in-out property <string> recent-removed;
+    in-out property <string> history-notice;
+    in-out property <string> opening-recent;
+    private property <GalleryOption> chosen-recent;
+    private property <length> recent-x;
+    private property <length> recent-y;
+    function close-recent-panel() {
+        root.recent-panel = "";
+        root.focus-return-id = "recent.open." + root.chosen-recent.id;
+        root.focus-return-serial += 1;
+    }
+    Timer {
+        running: root.recent-removed != "";
+        interval: 12s;
+        triggered => { root.recent-removed = ""; }
+    }
     in property <string> sample-status;
     in property <bool> sample-catalog-loading: true;
     in property <string> sample-catalog-status: "Loading samples…";
@@ -3261,6 +3469,8 @@ export component Workspace inherits Window {
     in-out property <string> slab-size: SharedUi.default-slab-size;
     in-out property <string> slab-overlap: SharedUi.default-slab-overlap;
     in-out property <string> error-message;
+    in-out property <string> recovery-action;
+    in property <bool> originals-missing;
     in-out property <int> failed-source: -1;
 
     // These models hold actual files and finished results provided by the host.
@@ -3448,6 +3658,7 @@ export component Workspace inherits Window {
     in property <int> selected-project-tab: -1;
     changed selected-project-tab => {
         root.source-import-status = "";
+        if root.recovery-action != "" { root.error-message = ""; root.recovery-action = ""; }
         root.project-sources-needed = false;
     }
     in property <[BatchCandidate]> batch-candidates;
@@ -3503,6 +3714,9 @@ export component Workspace inherits Window {
     in property <string> delivery-destination;
     in property <string> delivery-status;
     in property <string> delivery-error;
+    in property <string> delivery-details;
+    private property <bool> delivery-expanded;
+    changed delivery-error => { root.delivery-expanded = false; }
     in property <string> delivery-queue-label;
     in property <bool> delivery-has-depth;
     in property <bool> delivery-has-attribution;
@@ -3910,6 +4124,7 @@ export component Workspace inherits Window {
         if root.prompt != "" { root.cancel-confirmation(); return true; }
         if root.quality-region >= 0 && !root.retouch-active { root.quality-region = -1; return true; }
         if root.batch-visible { root.batch-visible = false; return true; }
+        if root.recent-panel != "" { root.close-recent-panel(); return true; }
         if root.error-message != "" { root.error-message = ""; return true; }
         if root.context-index >= 0 { root.context-index = -1; return true; }
         if root.page != "workspace" { root.page = "workspace"; return true; }
@@ -4684,7 +4899,18 @@ export component Workspace inherits Window {
                                     recent-count: root.recent-count;
                                     recent-start: root.recent-start;
                                     request(first, end) => { root.recent-band = { first: first, end: end }; }
-                                    reopen(id) => { root.open-history(id); }
+                                    return-serial: root.focus-return-serial;
+                                    return-id: root.focus-return-id;
+                                    choose(item, left, top, menu) => {
+                                        root.chosen-recent = item;
+                                        root.recent-x = left - welcome.absolute-position.x;
+                                        root.recent-y = top - welcome.absolute-position.y;
+                                        root.recent-alternative = "";
+                                        root.recent-message = item.explanation;
+                                        root.recent-details = item.diagnostic;
+                                        if menu { root.recent-panel = item.id; }
+                                        else { root.open-history(item.id); }
+                                    }
                                     files => { root.open-images(); }
                                     folder => { root.import-folder(); }
                                     vertical-stretch: 1;
@@ -4704,6 +4930,26 @@ export component Workspace inherits Window {
                                         accessible-id: "sample.cancel";
                                         clicked => { root.close-samples(); }
                                     }
+                                }
+                            }
+                            if root.recent-panel != "": TouchArea { clicked => { root.close-recent-panel(); } }
+                            if root.recent-panel != "": RecentActions {
+                                width: min(288px, max(0px, parent.width - 12px));
+                                height: min(self.preferred-height, max(0px, parent.height - 12px));
+                                x: clamp(root.recent-x, 6px, parent.width - self.width - 6px);
+                                y: clamp(root.recent-y, 6px, parent.height - self.height - 6px);
+                                item: root.chosen-recent;
+                                alternative: root.recent-alternative;
+                                desktop: !root.browser-host;
+                                message: root.recent-message;
+                                diagnostic: root.chosen-recent.location + (root.recent-details == "" ? "" : "\n" + root.recent-details);
+                                action(name) => {
+                                    let id = root.recent-panel;
+                                    root.close-recent-panel();
+                                    if name == "retry" { root.open-history(id); }
+                                    else if name == "brackets" { root.project-command("import", 0); }
+                                    else if name == "files" { root.open-images(); }
+                                    else if name != "close" { root.recent-command(name, id); }
                                 }
                             }
                         }
@@ -4974,7 +5220,7 @@ export component Workspace inherits Window {
                                         enabled: root.actions.edit && root.alignment-enabled;
                                     }
                                 }
-                                if root.projects-enabled && root.project-has-recipe && root.frames.length == 0: ViewCommand {
+                                if root.projects-enabled && root.project-has-recipe && (root.frames.length == 0 || root.originals-missing): ViewCommand {
                                     text: "Relink originals…";
                                     accessible-id: "project.relink_missing";
                                     enabled: root.can-switch-project;
@@ -5326,6 +5572,33 @@ export component Workspace inherits Window {
                     }
                 }
             }
+            if root.opening-recent != "" || root.recent-removed != "" || root.history-notice != "": HorizontalLayout {
+                padding: 6px;
+                spacing: 6px;
+                DeskText {
+                    text: root.opening-recent != "" ? "Opening " + root.opening-recent + "…"
+                        : root.history-notice != "" ? root.history-notice : "Removed " + root.recent-removed + " from recents.";
+                    wrap: word-wrap;
+                    horizontal-stretch: 1;
+                    accessible-id: "recent.notice";
+                    accessible-live-region: polite;
+                }
+                if root.opening-recent != "": ViewCommand {
+                    text: "Cancel";
+                    accessible-id: "recent.cancel";
+                    clicked => { root.recent-command("cancel", ""); }
+                }
+                if root.opening-recent == "" && root.recent-removed != "" && root.history-notice == "": ViewCommand {
+                    text: "Undo";
+                    accessible-id: "recent.undo";
+                    clicked => { root.recent-command("undo", ""); }
+                }
+                if root.opening-recent == "": ViewCommand {
+                    text: "Dismiss";
+                    accessible-id: "recent.dismiss";
+                    clicked => { if root.history-notice != "" { root.history-notice = ""; } else { root.recent-removed = ""; } }
+                }
+            }
             if root.error-message != "": Rectangle {
                 background: Desk.pane;
                 accessible-id: "dialog.error";
@@ -5341,6 +5614,24 @@ export component Workspace inherits Window {
                             font-family: Desk.action-face;
                             wrap: word-wrap;
                             horizontal-stretch: 1;
+                        }
+                        if root.recovery-action != "": ViewCommand {
+                            text: root.recovery-action == "save" ? "Retry save"
+                                : root.recovery-action == "save-as" ? "Save as…"
+                                : root.recovery-action == "brackets" ? "Import bracket folders…"
+                                : root.recovery-action == "files" ? "Open files…" : "Open folder…";
+                            accessible-id: root.recovery-action == "save" || root.recovery-action == "save-as" ? "project.retry-save" : "import.retry";
+                            primary: true;
+                            clicked => {
+                                let action = root.recovery-action;
+                                root.error-message = "";
+                                root.recovery-action = "";
+                                if action == "save" { root.save-project(); }
+                                else if action == "save-as" { root.open-retouch-file("save-as"); }
+                                else if action == "brackets" { root.project-command("import", 0); }
+                                else if action == "files" { root.open-images(); }
+                                else { root.import-folder(); }
+                            }
                         }
                         if root.failed-source >= 0 && root.failed-source < root.frames.length
                             && root.included-sources[root.failed-source] && root.actions.edit: ViewCommand {
@@ -5380,9 +5671,13 @@ export component Workspace inherits Window {
                             clicked => { root.error-message = ""; }
                         }
                     }
+                    if root.error-expanded: CopyDetails {
+                        diagnostic: root.error-details;
+                        accessible-id: "dialog.copy";
+                    }
                     if root.error-expanded: DeskText {
                         text: root.error-details;
-                        wrap: word-wrap;
+                        wrap: char-wrap;
                         color: Desk.secondary;
                     }
                 }
@@ -6194,6 +6489,13 @@ export component Workspace inherits Window {
                                 wrap: char-wrap;
                                 accessible-id: "export.error";
                             }
+                            if root.delivery-details != "": ViewCommand {
+                                text: root.delivery-expanded ? "Hide details" : "Details";
+                                accessible-id: "export.details";
+                                clicked => { root.delivery-expanded = !root.delivery-expanded; }
+                            }
+                            if root.delivery-expanded: DeskText { text: root.delivery-details; wrap: char-wrap; }
+                            if root.delivery-expanded: CopyDetails { diagnostic: root.delivery-details; accessible-id: "export.copy"; }
                         }
                     }
 

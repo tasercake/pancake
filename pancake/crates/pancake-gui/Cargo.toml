@@ -13,6 +13,7 @@ publish = false
 build = "src/windows_resources.rs"
 
 [dependencies]
+notify = "=8.2.2"
 rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled"] }
 ureq = { version = "=3.5.2", default-features = false, features = ["rustls"] }
 pancake = { version = "=0.1.0", path = "../.." }

@@ -21,6 +21,11 @@ pub fn install(
     owner.window().on_winit_window_event(move |window, event| {
         match event {
             WindowEvent::ModifiersChanged(state) => modifiers = state.state(),
+            WindowEvent::Focused(true) => {
+                if let Some(owner) = weak.upgrade() {
+                    let _refreshed = owner.invoke("refresh-recents", &[]);
+                }
+            }
             WindowEvent::Focused(false) => modifiers = ModifiersState::empty(),
             WindowEvent::KeyboardInput {
                 event: key,
