@@ -82,6 +82,9 @@ export async function open(startup) {
             return false;
         };
         const delivery = (reply) => receive({ type: "delivery", reply });
+        const editorDestinations = new Map();
+        const localEditKeys = new Map();
+        let selectedEditorHandle = null;
         const files = mountFiles(workspace, receive);
         worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
         const restored = files.restoreStackSession();
@@ -116,9 +119,26 @@ export async function open(startup) {
                         batchFolder = { id: command.batch, folder };
                     }
                     command.directory = batchFolder.folder;
-                } else {
+                } else if (command.quickProject && !command.downloadProject) {
+                    const known = editorDestinations.get(command.document);
+                    if (known) {
+                        const allowed = await known.handle.requestPermission?.({ mode: "readwrite" });
+                        if (allowed === "granted" && await unchangedEdit(known)) {
+                            command.prior = known;
+                            destination = known.handle;
+                        } else {
+                            command.localProject = true;
+                        }
+                    } else if (typeof window.showSaveFilePicker === "function") {
+                        destination = await files.chooseDestination(command);
+                    } else {
+                        command.localProject = true;
+                    }
+                } else if (!command.download_batch && !command.downloadProject) {
                     destination = await files.chooseDestination(command);
                 }
+                // Local saves skip the picker. Yield before replying to the Slint callback.
+                await Promise.resolve();
                 if (publication !== command) return;
                 command.destination = destination;
                 deliveryStatus(command, "Preparing export…");
@@ -128,7 +148,7 @@ export async function open(startup) {
                     worker.postMessage({ type: "export", id, result, artifact, name: targetName });
                 } else {
                     worker.postMessage({ type: "retouch-export", id, result, document,
-                        artifact, savePoint, name: targetName });
+                        artifact, savePoint, localProject: command.localProject || command.downloadProject, name: targetName });
                 }
             } catch (error) {
                 failExport(command, error);
@@ -152,6 +172,15 @@ export async function open(startup) {
             });
         }
 
+        async function unchangedEdit({ handle, file }) {
+            try {
+                const actual = await handle.getFile();
+                return file.size === actual.size && file.lastModified === actual.lastModified;
+            } catch {
+                return false;
+            }
+        }
+
         async function publishFile(current, bytes) {
             let reserved = null;
             let committed = false;
@@ -165,7 +194,16 @@ export async function open(startup) {
                     if (publication !== current) return;
                     current.destination = reserved.handle;
                 }
-                if (current.destination) {
+                if (current.localProject) {
+                    current.phase = "committing";
+                    let key = localEditKeys.get(current.document);
+                    if (!key) {
+                        key = "edit/" + crypto.randomUUID();
+                        localEditKeys.set(current.document, key);
+                    }
+                    await files.storeEditCopy(key, new File([blob], current.name, { type: current.mime }));
+                    finish(current, "saved-local", "this browser");
+                } else if (current.destination) {
                     await files.protectSources(current.destination);
                     const replaced = [];
                     for (const [id, handle] of confirmedDestinations) {
@@ -184,6 +222,9 @@ export async function open(startup) {
                             finish(current, "cancelled");
                             return;
                         }
+                        if (current.prior && !await unchangedEdit(current.prior)) {
+                            throw new Error("This project file changed outside Pancake.");
+                        }
                         if (reserved && !await unchangedBatchDestination(reserved)) {
                             throw new Error("Another file now occupies this export name. Export again to keep both.");
                         }
@@ -201,6 +242,11 @@ export async function open(startup) {
                     }
                     for (const id of replaced) confirmedDestinations.delete(id);
                     confirmedDestinations.set(current.id, current.destination);
+                    if (current.artifact.kind === "project" && current.document !== undefined) {
+                        const saved = typeof current.destination.getFile === "function"
+                            ? await current.destination.getFile().catch(() => null) : null;
+                        if (saved) editorDestinations.set(current.document, { handle: current.destination, file: saved });
+                    }
                     await files.rememberExport(blob);
                     finish(current, "saved", current.destination.name, replaced);
                 } else {
@@ -289,14 +335,22 @@ export async function open(startup) {
             try {
                 const accept = command.operation === "open" ? ".pancake,.json"
                     : command.operation === "import-mask" ? ".png" : originalAccept;
-                const file = await chooseFile(accept, command.operation === "relink-all");
+                const handles = command.operation === "open" && typeof window.showOpenFilePicker === "function"
+                    ? await window.showOpenFilePicker({ id: "pancake-projects", types: [
+                        { accept: { "application/octet-stream": [".pancake", ".json"] } },
+                    ] })
+                    : [];
+                const handle = handles[0];
+                const file = handle ? await handle.getFile() : await chooseFile(accept, command.operation === "relink-all");
                 if (file) {
                     if (command.operation === "open") {
                         const header = await file.slice(0, 8).text();
                         if (!header.trimStart().startsWith("{")) {
                             selectedEditorFile = file;
+                            selectedEditorHandle = header.charCodeAt(6) >= 4 ? handle : null;
                             receive({ type: "open-edit-tab", name: file.name });
                             selectedEditorFile = null;
+                            selectedEditorHandle = null;
                         } else {
                             if (file.size > 32 * 1024 * 1024) throw new Error("The project metadata is too large.");
                             receive({ type: "stack-project-file", state: await availableRenders(await file.text()) });
@@ -310,7 +364,8 @@ export async function open(startup) {
                     }
                 } else retouchStatus(command, "File selection cancelled.");
             } catch (error) {
-                retouchStatus(command, diagnostic(error), "retouch-error");
+                if (error?.name === "AbortError") retouchStatus(command, "File selection cancelled.");
+                else retouchStatus(command, diagnostic(error), "retouch-error");
             }
         }
 
@@ -363,7 +418,7 @@ export async function open(startup) {
                         await stream.abort().catch(() => {});
                         throw error;
                     }
-                    receive({ type: "stack-project-saved", message: "Saved " + target.name });
+                    receive({ type: "stack-project-saved", confirmed: true, message: "Project saved · originals linked" });
                 } else {
                     if (downloadUrl) URL.revokeObjectURL(downloadUrl);
                     downloadUrl = URL.createObjectURL(new Blob([state], { type: "application/octet-stream" }));
@@ -374,7 +429,8 @@ export async function open(startup) {
                     receive({ type: "stack-project-saved", message: "Download requested. Check your downloads for the project." });
                 }
             } catch (error) {
-                if (error?.name !== "AbortError") receive({ type: "error", message: diagnostic(error) });
+                const message = error?.name === "AbortError" ? "Project save cancelled." : diagnostic(error);
+                receive({ type: "stack-project-saved", message });
             }
         }
 
@@ -400,6 +456,9 @@ export async function open(startup) {
                     if (selectedEditorFile) {
                         const open = { ...command, type: "retouch-project", operation: "open", file: selectedEditorFile,
                             originals: files.projectOriginals() };
+                        if (selectedEditorHandle) {
+                            editorDestinations.set(command.document, { handle: selectedEditorHandle, file: selectedEditorFile });
+                        }
                         openingProjects.set(command.document, open);
                         worker.postMessage(open);
                     }
@@ -409,12 +468,9 @@ export async function open(startup) {
                 case "restore-result":
                     worker.postMessage({ ...command, sourceIds: command.files, files: command.files.map(files.optionalFile) });
                     break;
-                case "prepare-recent-export": void files.prepareRecent(command.id, command.recent); break;
-                case "forget-prepared-folder": files.forgetPrepared(command.id); break;
                 case "forget-batch-folder":
                     if (batchFolder?.id === command.id) batchFolder = null;
                     break;
-                case "open-prepared-folder": void files.openPreparedFolder(command.recent); break;
                 case "open-samples": void files.samples(); break;
                 case "load-sample": void files.openSample(command.id); break;
                 case "cancel-sample": files.cancelSample(); break;
@@ -430,10 +486,16 @@ export async function open(startup) {
                     openingProjects.clear();
                     files.clearRetouchSources();
                     confirmedDestinations.clear();
+                    editorDestinations.clear();
+                    localEditKeys.clear();
                     worker.postMessage(command);
                     break;
                 case "drop-results":
-                    for (const document of command.documents || []) openingProjects.delete(document);
+                    for (const document of command.documents || []) {
+                        openingProjects.delete(document);
+                        editorDestinations.delete(document);
+                        localEditKeys.delete(document);
+                    }
                     worker.postMessage(command);
                     break;
                 case "clear-recent": void files.clearHistory(); break;
@@ -442,7 +504,7 @@ export async function open(startup) {
                     window.open("https://github.com/tasercake/pancake/releases/latest", "_blank", "noopener,noreferrer");
                     break;
                 case "export":
-                    if (command.batch != null && batchFolder?.id === command.batch) {
+                    if (command.download_batch || (command.batch != null && batchFolder?.id === command.batch)) {
                         // Rust can advance the queue while handling a previous file's receipt.
                         queueMicrotask(() => { void startExport(command); });
                     } else {
@@ -450,6 +512,10 @@ export async function open(startup) {
                     }
                     break;
                 case "retouch-picker": void chooseRetouchFile(command); break;
+                case "retouch-recover":
+                    void files.latestEditCopy().catch(() => null).then(local =>
+                        worker.postMessage({ ...command, local }));
+                    break;
                 case "cancel-export": cancelExport(command.id); break;
                 case "store-export-recipe":
                     try { localStorage.setItem(exportPreference, JSON.stringify(command.value)); }
@@ -466,7 +532,6 @@ export async function open(startup) {
                 case "store-accent": localStorage.setItem("pancake-accent", command.value); break;
                 case "thumbnail":
                 case "preview":
-                case "alignment-preview":
                     worker.postMessage({ ...command, file: files.file(command.file) });
                     break;
                 case "warm-previews":
@@ -475,14 +540,6 @@ export async function open(startup) {
                         requests: command.requests.map((preview) => ({ ...preview, file: files.file(preview.file) })),
                     });
                     break;
-                case "proof-render": {
-                    const originals = command.files.map(files.optionalFile);
-                    if (originals.some(file => !file)) {
-                        queueMicrotask(() => receive({ type: "proof-error", id: command.id,
-                            message: "A proof original is unavailable. Relink the bracket folder." }));
-                    } else worker.postMessage({ ...command, files: originals });
-                    break;
-                }
                 case "stack": {
                     const originals = command.files.map(files.optionalFile);
                     if (command.background && originals.some(file => !file)) {
@@ -579,7 +636,6 @@ export async function open(startup) {
         canvas.tabIndex = -1;
         const pointer = (event) => view.retouch_pointer(
             event.pointerType === "pen" && event.pressure > 0 ? event.pressure : 1,
-            event.pointerType === "touch",
         );
         canvas.addEventListener("pointerdown", pointer, { capture: true });
         canvas.addEventListener("pointermove", pointer, { capture: true });

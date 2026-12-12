@@ -1,4 +1,5 @@
-import init, { BrowserImage, BrowserRetouch, BrowserStacker, app_version, preview_alignment_file, preview_file, source_order } from "./engine.js";
+import init, { BrowserImage, BrowserRetouch, BrowserStacker, app_version, decode_stack_camera, preview_file, source_order } from "./engine.js";
+import { stackDecodeQueue } from "./local-files.js";
 import { fetchStartupWasm } from "./startup-wasm.js";
 
 // Leave room for the shared stack working set, preview conversion and exports.
@@ -8,7 +9,6 @@ const retained = new Map();
 const resultBackings = new Map();
 const retainedFiles = new Map();
 const captureIds = new Map();
-const cancelledRestacks = new Set();
 const retouch = new Map();
 const projectNames = new Map();
 const journals = new Map();
@@ -17,26 +17,28 @@ let writingCheckpoint = false;
 let retouchTail = Promise.resolve();
 let retainedBytes = 0;
 let active = null;
-let afterProof = null;
 let previewing = null;
 let sourceInspector = null;
 let viewport = [1, 1];
 const previews = new Map();
 let wiggle = null;
+let fileDecoders = null;
 const thumbnails = new Map();
 const nearby = new Map();
 
 // Source inspection can decode on a separate worker while this one owns a stack.
-const sourceOnly = new URL(import.meta.url).searchParams.has("sources");
-const bindings = sourceOnly ? init() : init({
+const workerMode = new URL(import.meta.url).searchParams;
+const sourceOnly = workerMode.has("sources");
+const decodeOnly = workerMode.has("decode");
+const bindings = (sourceOnly || decodeOnly) ? init() : init({
     // Let the workspace preload lead while both modules are downloading.
     module_or_path: fetchStartupWasm(new URL("./engine_bg.wasm", import.meta.url),
         received => postMessage({ type: "startup-download", received }), "low"),
 });
 const wasm = bindings.then(() => {
-    if (!sourceOnly) postMessage({ type: "version", version: app_version() });
+    if (!sourceOnly && !decodeOnly) postMessage({ type: "version", version: app_version() });
 });
-let engine = sourceOnly ? null : openDevice();
+let engine = (sourceOnly || decodeOnly) ? null : openDevice();
 
 function openDevice() {
     const opening = wasm.then(() => BrowserStacker.open());
@@ -48,6 +50,10 @@ function openDevice() {
 }
 
 self.addEventListener("message", ({ data }) => {
+    if (decodeOnly) {
+        void prepareCameraFile(data);
+        return;
+    }
     switch (data.type) {
         case "order-sources":
             void wasm.then(() => {
@@ -71,10 +77,6 @@ self.addEventListener("message", ({ data }) => {
             } else {
                 previews.set(data.target, data);
             }
-            decodeNextPreview();
-            break;
-        case "alignment-preview":
-            previews.set("alignment", data);
             decodeNextPreview();
             break;
         case "warm-previews":
@@ -106,23 +108,7 @@ self.addEventListener("message", ({ data }) => {
             if (!sourceOnly && !active) engine = openDevice();
             break;
         case "stack":
-            if (active?.proof) {
-                if (!afterProof) afterProof = data;
-                else postMessage({ type: "stack-error", id: data.id, message: "A stack is already waiting for the regional proof." });
-            } else if (engine && !active) void stack(data);
-            break;
-        case "proof-render":
-            if (engine && !active) void renderProof(data);
-            else postMessage({ type: "proof-error", id: data.id, message: "Wait for the current render before starting a proof." });
-            break;
-        case "proof-compare":
-            enqueueResult(() => compareProof(data));
-            break;
-        case "proof-cancel":
-            if (active?.proof && active.id === data.id) {
-                active.cancelled = true;
-                active.task?.cancel();
-            }
+            void stack(data);
             break;
         case "live-preview-received":
             if (active?.id === data.id) {
@@ -133,16 +119,12 @@ self.addEventListener("message", ({ data }) => {
         case "pause":
         case "resume":
         case "cancel":
-            if (active?.proof) {
-                if (data.type === "cancel" && afterProof?.id === data.id) {
-                    afterProof = null;
-                    postMessage({ type: "cancelled", id: data.id });
-                }
-            } else if (active?.id === data.id) control(data.type, active);
+            if (active?.id === data.id) control(data.type, active);
             break;
         case "export":
         case "export-preview":
         case "result-preview":
+        case "retouch-result-thumbnail":
             enqueueResult(() => deliver(data));
             break;
         case "inspect-pixel":
@@ -173,16 +155,17 @@ self.addEventListener("message", ({ data }) => {
         case "retouch-input":
         case "retouch-samples":
         case "retouch-view":
+        case "retouch-export-preview":
         case "retouch-project":
         case "retouch-recover":
         case "retouch-export":
         case "retouch-saved":
-        case "retouch-restack":
         case "retouch-alternate":
-        case "retouch-background":
             retouchTail = retouchTail.then(() => edit(data)).catch(error => {
                 if (data.type === "retouch-export") {
                     postMessage({ type: "operation-error", id: data.id, message: diagnostic(error) });
+                } else if (data.type === "retouch-export-preview") {
+                    postMessage({ type: "export-preview-error", id: data.id, message: diagnostic(error) });
                 } else if (error?.name === "MissingProjectOriginals") {
                     postMessage({ type: "retouch-needs-originals", document: data.document, message: diagnostic(error) });
                 } else {
@@ -190,21 +173,17 @@ self.addEventListener("message", ({ data }) => {
                 }
             });
             break;
-        case "retouch-cancel":
-            cancelledRestacks.add(data.document);
-            break;
         case "clear":
             retouchTail = retouchTail.then(() => {
                 for (const editor of retouch.values()) editor.free();
                 retouch.clear();
                 projectNames.clear();
-                for (const snapshot of pendingCheckpoints.values()) snapshot.free();
+                for (const { snapshot } of pendingCheckpoints.values()) snapshot.free();
                 pendingCheckpoints.clear();
                 journals.clear();
                 retainedFiles.clear();
                 captureIds.clear();
                 resultBackings.clear();
-                cancelledRestacks.clear();
                 for (const { image } of retained.values()) image.free();
                 retained.clear();
                 retainedBytes = 0;
@@ -236,55 +215,6 @@ function sendRaster(message, raster) {
     }
 }
 
-async function renderProof({ id, files, settings, region }) {
-    const request = { id, proof: true, cancelled: false, task: null };
-    active = request;
-    try {
-        const stacker = await engine;
-        if (request.cancelled) return;
-        request.task = stacker.start_proof(files, JSON.stringify(settings), JSON.stringify(region), serialized => {
-            if (request.cancelled) return;
-            const { completed, total } = JSON.parse(serialized);
-            postMessage({ type: "proof-progress", id, completed, total });
-        });
-        const preview = await request.task.done;
-        if (request.cancelled) preview.free();
-        else sendRaster({ type: "proof-ready", id, pair: false }, preview);
-    } catch (error) {
-        if (!request.cancelled) postMessage({ type: "proof-error", id, message: diagnostic(error) });
-    } finally {
-        request.task?.free();
-        active = null;
-        const next = afterProof;
-        afterProof = null;
-        if (next) void stack(next);
-        else decodeNextPreview();
-    }
-}
-
-async function compareProof({ id, results, region }) {
-    let left;
-    let right;
-    try {
-        const coordinates = JSON.stringify(region);
-        left = (await cachedResult(results[0]))?.proof_region(coordinates);
-        right = (await cachedResult(results[1]))?.proof_region(coordinates);
-        if (!left || !right) throw new Error("Open both saved renders before comparing them.");
-        const [previewWidth, previewHeight] = left.raster_dimensions();
-        const a = left.take_bytes();
-        const b = right.take_bytes();
-        const bytes = new Uint8Array(a.length + b.length);
-        bytes.set(a);
-        bytes.set(b, a.length);
-        sendBytes({ type: "proof-ready", id, pair: true, previewWidth, previewHeight }, bytes);
-    } catch (error) {
-        postMessage({ type: "proof-error", id, message: diagnostic(error) });
-    } finally {
-        left?.free();
-        right?.free();
-    }
-}
-
 function inspectSource(request) {
     try {
         if (!sourceInspector) {
@@ -310,12 +240,10 @@ function sendLatestPreview(request) {
 
 function decodeNextPreview() {
     if (active || previewing) return;
-    const request = previews.get("alignment") || previews.get("source") || previews.get("inspect") || previews.get("hover")
+    const request = previews.get("source") || previews.get("inspect") || previews.get("hover")
         || thumbnails.values().next().value || nearby.values().next().value;
     if (!request) return;
-    if (request.type === "alignment-preview") {
-        previews.delete("alignment");
-    } else if (request.type === "preview") {
+    if (request.type === "preview") {
         nearby.delete(request.id);
         for (const [target, queued] of previews) {
             if (queued.id === request.id) previews.delete(target);
@@ -326,11 +254,6 @@ function decodeNextPreview() {
 
     const { id, file, type } = request;
     const done = wasm.then(async () => {
-        if (type === "alignment-preview") {
-            const pair = await preview_alignment_file(file, JSON.stringify(request.sample));
-            sendRaster({ type, id }, pair);
-            return;
-        }
         const preview = await preview_file(file, type === "thumbnail", ...(request.viewport ?? [1, 1]), true);
         const [width, height] = preview.dimensions();
         const geometry = { width, height, baseWidth: width, baseHeight: height, x: 0, y: 0 };
@@ -358,8 +281,56 @@ async function control(action, request) {
     }
 }
 
+async function prepareCameraFile(file) {
+    try {
+        await wasm;
+        const frame = await decode_stack_camera(file);
+        if (frame) postMessage(frame, frame.filter(ArrayBuffer.isView).map(array => array.buffer));
+        else postMessage(null);
+    } catch {
+        postMessage(null);
+    }
+}
+
+function openFileDecoders() {
+    const count = Math.min(3, Math.max(0, (navigator.hardwareConcurrency ?? 1) - 2));
+    const readers = [];
+    for (let index = 0; index < count; ++index) {
+        try {
+            const worker = new Worker(new URL("./worker.js?decode", import.meta.url), { type: "module" });
+            let received = null;
+            let available = true;
+            function finish(frame) {
+                const notify = received;
+                received = null;
+                notify?.(frame ?? undefined);
+            }
+            worker.addEventListener("message", ({ data }) => finish(data));
+            worker.addEventListener("error", () => {
+                available = false;
+                finish(undefined);
+            });
+            readers.push(async (file) => {
+                if (!available || received || !/\.jpe?g$/i.test(file.name)) return undefined;
+                return new Promise(resolve => {
+                    received = resolve;
+                    try {
+                        worker.postMessage(file);
+                    } catch {
+                        finish(undefined);
+                    }
+                });
+            });
+        } catch {
+            break;
+        }
+    }
+    return readers;
+}
+
 async function stack({ id, files, settings, sourceIds, background = false, replay }) {
     const request = { id, task: null, cancelled: false, previewInFlight: false, latestPreview: null };
+    let prefetch;
     active = request;
     try {
         await previewing?.done;
@@ -378,6 +349,10 @@ async function stack({ id, files, settings, sourceIds, background = false, repla
             }
         }
         evictResults(0, [], true);
+        if (!settings.check_frames && files.length >= 8 && files.some(file => /\.jpe?g$/i.test(file.name))) {
+            fileDecoders ??= openFileDecoders();
+            prefetch = stackDecodeQueue(files, fileDecoders);
+        }
         request.task = stacker.start(files, serializedSettings, (serialized) => {
             const snapshot = JSON.parse(serialized);
             request.cancelled = snapshot.state === "Idle" && snapshot.cancel_acknowledged;
@@ -385,19 +360,12 @@ async function stack({ id, files, settings, sourceIds, background = false, repla
         }, background ? undefined : (info, bytes) => {
             request.latestPreview = { ...JSON.parse(info), bytes };
             sendLatestPreview(request);
-        }, background, replay ? JSON.stringify(replay) : undefined);
+        }, background, replay ? JSON.stringify(replay) : undefined, prefetch?.load);
         const image = await request.task.done;
         // Commit ownership only after the stack fits and its preview is ready.
         try {
             const review = JSON.parse(image.frame_review());
             const provenance = JSON.parse(image.provenance());
-            if (settings.check_frames) {
-                const preview = image.alignment_preview_size();
-                sendBytes({ type: "frame-review", id, review, preview: preview ? Array.from(preview) : null },
-                    image.alignment_preview_pixels());
-                image.free();
-                return;
-            }
             const geometry = JSON.parse(image.geometry());
             const size = geometry.width * geometry.height * 12 + geometry.depthBytes + geometry.inspectionBytes;
             const names = files.map(file => file.name);
@@ -434,9 +402,10 @@ async function stack({ id, files, settings, sourceIds, background = false, repla
         if (request.cancelled) {
             postMessage({ type: "cancelled", id });
         } else {
-            postMessage({ type: "stack-error", id, message });
+            postMessage({ type: "stack-error", id, message, frame: error?.frame });
         }
     } finally {
+        prefetch?.close();
         request.task?.free();
         active = null;
         decodeNextPreview();
@@ -628,6 +597,8 @@ async function deliver({ type, id, result, artifact, name, viewport: size = view
         if (!image) throw new Error("Select a retained result first.");
         if (type === "result-preview") {
             sendRaster({ type, id, result, viewport: size, geometry: JSON.parse(image.geometry()) }, image.preview_raster(...size));
+        } else if (type === "retouch-result-thumbnail") {
+            sendRaster({ type, result }, image.preview_raster(176, 128));
         } else if (type === "export-preview") {
             const preview = image.export_preview(JSON.stringify(artifact));
             const [width, height] = preview.raster_dimensions();
@@ -676,17 +647,20 @@ async function edit(command) {
     }
     if (type === "retouch-recover") {
         if (editor?.dirty()) throw new Error("Save the open project before recovering another workspace.");
-        const recovered = await recoverEdits();
+        const recovered = await recoverEdits(command.local?.lastModified);
+        const opened = recovered ?? (command.local
+            ? await openRetouchFile(command.local, []) : null);
+        if (!opened) throw new Error("No retouch recovery is available.");
         releaseCheckpoint(document);
         editor?.free();
-        retouch.set(document, recovered);
-        projectNames.delete(document);
-        editor = recovered;
+        retouch.set(document, opened);
+        if (!recovered && command.local) projectNames.set(document, command.local.name);
+        else projectNames.delete(document);
+        editor = opened;
     }
     if (!editor) throw new Error("Finish a stack or open a Retouch project.");
     if (type === "retouch-start" && command.area) {
-        editor.input(JSON.stringify({ action: "select-rectangle", text: command.area.join(" "),
-            numbers: [0, 0, 0] }));
+        editor.select_quality_region(Uint32Array.from(command.area));
     }
     const before = editor.save_point();
     const previousComparison = editor.comparison_state();
@@ -725,16 +699,12 @@ async function edit(command) {
             break;
         }
         case "retouch-alternate": {
-            const base = captureIds.get(result);
-            const other = captureIds.get(command.alternate);
-            if (result === command.alternate || !base?.length || base.length !== other?.length ||
-                !base.every((id, index) => id === other[index])) {
-                throw new Error("Choose a different render made from the same captures and order.");
-            }
+            if (result === command.alternate) throw new Error("Choose a different stack result.");
             const current = await cachedResult(result);
             const alternate = await cachedResult(command.alternate, [result]);
-            if (!current || !alternate) throw new Error("The alternate render is unavailable.");
-            editor.pin_alternate(current, alternate);
+            if (!alternate) throw new Error("The alternate render is unavailable.");
+            if (current) editor.pin_alternate(current, alternate);
+            else editor.pin_workfile_alternate(alternate);
             break;
         }
         case "retouch-samples":
@@ -743,32 +713,6 @@ async function edit(command) {
                 image = editor.input(JSON.stringify(input)) || image;
             }
             break;
-        case "retouch-background": {
-            const files = retainedFiles.get(result);
-            const source = await cachedResult(result);
-            const index = (files?.length ?? editor.capture_count()) - 1;
-            if (!editor.has_pinned_source()) {
-                if (index < 0) throw new Error("Open a project with original frames to repair the background.");
-                if (files && source) await editor.admit_frame(source, await engine, index, files[index], scratchBacking);
-            }
-            editor.preview_background(Math.max(0, index));
-            break;
-        }
-        case "retouch-restack": {
-            cancelledRestacks.delete(document);
-            const inputs = retainedFiles.get(result);
-            const source = await cachedResult(result);
-            const frames = BrowserRetouch.repair_frames(command.frames, inputs?.length ?? editor.capture_count());
-            if (inputs && source) {
-                for (const frame of frames) {
-                    if (cancelledRestacks.has(document)) throw new Error("Restack cancelled.");
-                    await editor.admit_frame(source, await engine, frame, inputs[frame], scratchBacking);
-                }
-            }
-            await editor.restack(await engine, Uint32Array.from(frames), command.method, command.apply,
-                () => cancelledRestacks.has(document));
-            break;
-        }
         case "retouch-project":
             if (command.operation === "import-mask") await editor.import_mask(file);
             if (command.operation === "relink") {
@@ -790,7 +734,7 @@ async function edit(command) {
             }
             break;
         case "retouch-export": {
-            const { id, artifact, name, savePoint } = command;
+            const { id, artifact, name, savePoint, localProject } = command;
             const actual = Array.from(editor.save_point());
             if (!Array.isArray(savePoint) || actual.length !== savePoint.length ||
                 actual.some((point, index) => point !== savePoint[index])) {
@@ -810,31 +754,44 @@ async function edit(command) {
                     }
                 }
             }
-            const bytes = editor.export(JSON.stringify(artifact), name,
-                (completed, total) => postMessage({ type: "export-progress", id, completed, total }));
+            const bytes = localProject
+                ? editor.local_copy()
+                : editor.export(JSON.stringify(artifact), name,
+                    (completed, total) => postMessage({ type: "export-progress", id, completed, total }));
             sendBytes({ type: "retouch-file", document, id, revision: editor.revision(), savePoint: prepared }, bytes);
+            return;
+        }
+        case "retouch-export-preview": {
+            const { id, revision, artifact } = command;
+            const preview = editor.delivery_preview(JSON.stringify(artifact), revision);
+            const [width, height] = preview.raster_dimensions();
+            sendRaster({ type: "export-preview", id, width, height }, preview);
             return;
         }
         case "retouch-saved":
             editor.saved(command.savePoint);
-            image = false;
-            break;
+            return;
     }
     const event = retouchState(editor, command);
     if (image) {
         const detail = Uint32Array.from(command.detail || []);
-        sendRaster(event, editor.preview(...size, detail, false));
+        sendRaster(event, editor.preview(...size, detail, "after"));
         const sourceChanged = event.opening || type === "retouch-start" ||
             previousComparison !== editor.comparison_state();
-        if (event.detailed && sourceChanged) {
+        if (event.opening || type === "retouch-start" || type === "retouch-view") {
+            sendRaster({ type: "retouch-comparison", document, detailed: event.detailed, original: true },
+                editor.preview(...size, detail, "before"));
+        }
+        const sourceVisible = Boolean(event.state.pinned_donor) || previousComparison !== editor.comparison_state();
+        if (event.detailed && sourceChanged && sourceVisible) {
             sendRaster({ type: "retouch-comparison", document, detailed: false,
                 label: event.state.comparison_label },
-                editor.preview(...size, new Uint32Array(), true));
+                editor.preview(...size, new Uint32Array(), "source"));
         }
-        if (sourceChanged || type === "retouch-view") {
+        if (sourceVisible && (sourceChanged || type === "retouch-view")) {
             sendRaster({ type: "retouch-comparison", document, detailed: event.detailed,
                 label: event.state.comparison_label },
-                editor.preview(...size, detail, true));
+                editor.preview(...size, detail, "source"));
         }
     } else {
         postMessage(event);
@@ -866,7 +823,7 @@ async function linkCaptures(editor, stack, files) {
             try {
                 digest = new Uint8Array(await crypto.subtle.digest("SHA-256", await file.arrayBuffer()));
             } catch {
-                // Already admitted layers remain saveable when an untouched source is unavailable.
+                // Already admitted repairs remain saveable when an untouched source is unavailable.
             }
         }
         links.push([file.name, digest.length ? [...digest] : null]);
@@ -884,7 +841,7 @@ async function openRetouchFile(file, originals) {
         return bytes;
     };
     const header = new Uint8Array(reader.readAsArrayBuffer(file.slice(0, 8)));
-    if (header[6] === 3) {
+    if ([3, 5].includes(header[6])) {
         const hint = BrowserRetouch.linked_cache_hint(read);
         offset = 0;
         let cached;
@@ -947,24 +904,24 @@ function recoveryDb() {
 }
 
 function releaseCheckpoint(document) {
-    pendingCheckpoints.get(document)?.free();
+    pendingCheckpoints.get(document)?.snapshot.free();
     pendingCheckpoints.delete(document);
     journals.delete(document);
 }
 
 function queueCheckpoint(document, snapshot) {
-    pendingCheckpoints.get(document)?.free();
-    pendingCheckpoints.set(document, snapshot);
+    pendingCheckpoints.get(document)?.snapshot.free();
+    pendingCheckpoints.set(document, { snapshot, updated: Date.now() });
     if (!writingCheckpoint) void writeCheckpoints();
 }
 
 async function writeCheckpoints() {
     writingCheckpoint = true;
     while (pendingCheckpoints.size) {
-        const [document, snapshot] = pendingCheckpoints.entries().next().value;
+        const [document, { snapshot, updated }] = pendingCheckpoints.entries().next().value;
         pendingCheckpoints.delete(document);
         try {
-            if (navigator.storage?.getDirectory) await writeCheckpoint(document, snapshot);
+            if (navigator.storage?.getDirectory) await writeCheckpoint(document, snapshot, updated);
         } catch (error) {
             postMessage({ type: "retouch-error", document, message: "Recovery could not be saved. " + diagnostic(error) });
         } finally {
@@ -974,7 +931,7 @@ async function writeCheckpoints() {
     writingCheckpoint = false;
 }
 
-async function writeCheckpoint(document, snapshot) {
+async function writeCheckpoint(document, snapshot, updated) {
     let journal = journals.get(document);
     if (!journal) {
         journal = { name: crypto.randomUUID(), assets: 0 };
@@ -1005,19 +962,19 @@ async function writeCheckpoint(document, snapshot) {
         transaction.oncomplete = resolve;
         transaction.onabort = () => reject(transaction.error);
         transaction.objectStore("checkpoints").put({
-            name: journal.name, count: snapshot.asset_count(), header: snapshot.header(),
+            name: journal.name, count: snapshot.asset_count(), header: snapshot.header(), updated,
         }, "latest");
     });
 }
 
-async function recoverEdits() {
+async function recoverEdits(after = 0) {
     const store = await recoveryDb();
     const entry = await new Promise((resolve, reject) => {
         const request = store.transaction("checkpoints").objectStore("checkpoints").get("latest");
         request.onsuccess = () => resolve(request.result);
         request.onerror = () => reject(request.error);
     });
-    if (!entry) throw new Error("No retouch recovery is available.");
+    if (!entry || (after && (entry.updated || 0) <= after)) return null;
     const root = await navigator.storage.getDirectory();
     const parent = await root.getDirectoryHandle("pancake-retouch-recovery");
     const directory = await parent.getDirectoryHandle(entry.name);

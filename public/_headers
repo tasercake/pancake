@@ -1,5 +1,5 @@
 /
-  Link: </runtime/9c24ee763d101d625e5de165215dae2ca55accf52d8b0fd3f55f8c71eb006d2f/slint-workspace_bg.wasm>; rel=preload; as=fetch; crossorigin=anonymous
+  Link: </runtime/a085ba71f96d442b08b9b949c826b11f15e677f2494d6976da76ee11f5e0c1c8/slint-workspace_bg.wasm>; rel=preload; as=fetch; crossorigin=anonymous
 
 /runtime/*
   Cache-Control: public, max-age=31536000, immutable
