@@ -14,7 +14,7 @@ from bokehforge.review.splat_library import GAUSSIAN_PROPERTIES, load_asset, ply
 from bokehforge.review.splat_models.calibration import fields, raw_rows
 from bokehforge.review.splat_models.harmonics import DC, basis, directional_rotation, estimate_radiance, sampling_directions
 from bokehforge.review.splat_models.prompt import prompt_request
-from bokehforge.review.splats import Splats
+from bokehforge.review.splats import GENERATOR, Splats
 
 
 @pytest.mark.parametrize("form", [
@@ -122,7 +122,8 @@ def test_splat_source_download_and_renderer_bind_to_asset_revision(tmp_path, mon
 def test_prompt_job_provisions_once_then_publishes_calibrated_directional_assets(tmp_path, monkeypatch):
     store = tmp_path / "splats"
     store.mkdir()
-    (store / "runtime.json").write_text(json.dumps({"python": sys.executable}))
+    archive = tmp_path / "configured archive"
+    (store / "runtime.json").write_text(json.dumps({"archive": str(archive), "python": sys.executable}))
     jobs = store / "jobs"
     jobs.mkdir()
     (jobs / "historical.json").write_text(json.dumps({
@@ -155,6 +156,10 @@ import sys
 request = Path(sys.argv[1])
 job = json.loads(request.read_text())["job"]
 assert set(job) == {{"model_paths", "prompt", "seed"}}
+assert job["model_paths"] == {{
+    "photo": {str(archive / "macro-splat-followup/dependencies/MaterialSplat")!r},
+    "shape": {str(archive / "macro-splat-followup/dependencies/TripoSplat")!r},
+}}
 assert job["prompt"] == "A 32 mm jewel beetle" and 0 <= job["seed"] < 2**32
 print("STACKROOM_STAGE Inferring octree geometry and Gaussian appearance", flush=True)
 output = request.parent / "native.ply"
@@ -164,17 +169,29 @@ request.with_name("generation.json").write_text(json.dumps({{
     "prompt": job["prompt"], "seed": job["seed"],
 }}))
 """)
-    monkeypatch.setattr("bokehforge.review.splats.WORKER", worker)
 
     installed = tmp_path / "installed"
-    installer = tmp_path / "setup.py"
-    installer.write_text(f"""from pathlib import Path
+    generator = tmp_path / "generate.py"
+    generator.write_text(f"""from pathlib import Path
+import sys
+
+sys.path.insert(0, {str(GENERATOR.parent)!r})
+import setup
+
 path = Path({str(installed)!r})
-assert not path.exists()
-print("STACKROOM_STAGE Downloading the pinned models", flush=True)
-path.touch()
+def install(runtime):
+    assert not path.exists()
+    assert runtime.archive == Path({str(archive)!r})
+    assert runtime.python == Path(sys.executable)
+    setup.stage("Downloading the pinned models")
+    path.touch()
+
+setup.__file__ = __file__
+setup.ModelRuntime.needs_setup = lambda self: not path.exists()
+setup.bootstrap = install
+raise SystemExit(setup.main())
 """)
-    monkeypatch.setattr("bokehforge.review.splats.SETUP", installer)
+    monkeypatch.setattr("bokehforge.review.splats.GENERATOR", generator)
     complete = Event()
     snapshots = []
 
@@ -192,7 +209,6 @@ path.touch()
         assert set(app.generation()) == {"examples"}
         assert len(app.generation()["examples"]) > 1
         assert not installed.exists()
-        monkeypatch.setattr(app.runtime, "needs_setup", lambda: not installed.exists())
         job = app.start({"prompt": "A 32 mm jewel beetle"})
         assert complete.wait(timeout=20)
         final = next(item for item in snapshots[-1]["jobs"] if item["id"] == job["id"])

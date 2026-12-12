@@ -1,19 +1,21 @@
-"""Install the pinned code and weights for Stackroom's prompt-to-splat generator."""
+"""Prepare and run Stackroom's pinned prompt-to-splat generator."""
 
 import argparse
-from pathlib import Path
-import subprocess
-import sys
-
+import json
 import os
+from pathlib import Path
 import platform
 import re
 import shutil
+import subprocess
+import sys
 import tarfile
 from tempfile import TemporaryDirectory
 from time import monotonic
 from urllib.request import urlopen
 from zipfile import ZipFile
+
+from filelock import FileLock, Timeout
 
 from runtime import (
     CAPTION_FILES,
@@ -199,7 +201,7 @@ def bootstrap(runtime):
         raise FileNotFoundError(f"The configured CUDA Python executable is missing: {runtime.python}")
 
     command = [str(runtime.python), str(Path(__file__).resolve()), str(runtime.archive),
-               "--python", str(runtime.python)]
+               "--store", str(runtime.store), "--python", str(runtime.python)]
     env = runtime.environment()
     stage("Checking the NVIDIA CUDA driver")
     probe = subprocess.run([*command, "--probe"], env=env)
@@ -254,24 +256,55 @@ def compile_extension(runtime):
         Path(_C.__file__).replace(destination)
 
 
+def ensure_setup(runtime):
+    if not runtime.needs_setup():
+        return
+    try:
+        runtime.archive.mkdir(parents=True, exist_ok=True)
+        with FileLock(runtime.archive / ".stackroom-setup.lock", timeout=0):
+            if runtime.needs_setup():
+                stage("Setting up splat generation")
+                bootstrap(runtime)
+    except Timeout as exc:
+        raise RuntimeError("Another Stackroom job is setting up this model archive") from exc
+
+
+def generate(runtime, request):
+    ensure_setup(runtime)
+    # Resolve model paths here so the server's request stays valid when a
+    # checkout update changes the models required by the worker.
+    payload = json.loads(request.read_text(encoding="utf-8"))
+    payload["job"]["model_paths"] = runtime.job_settings()
+    request.write_text(json.dumps(payload), encoding="utf-8")
+    worker = Path(__file__).with_name("worker.py").resolve()
+    return subprocess.run([runtime.python, worker, request], env=runtime.environment()).returncode
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("archive", type=Path)
+    parser.add_argument("archive", nargs="?", type=Path)
+    parser.add_argument("--store", type=Path)
     parser.add_argument("--python", type=Path)
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--generate", type=Path, metavar="REQUEST")
     for mode in ("models", "probe", "compile"):
         modes.add_argument(f"--{mode}", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
-    runtime = ModelRuntime(args.archive, archive=args.archive, python=args.python)
+    store = args.store or args.archive
+    if store is None:
+        parser.error("specify an archive or --store")
+    runtime = ModelRuntime(store, archive=args.archive, python=args.python)
     if args.models:
         prepare(runtime)
     elif args.probe:
         check_cuda()
     elif args.compile:
         compile_extension(runtime)
+    elif args.generate:
+        return generate(runtime, args.generate.resolve())
     else:
-        bootstrap(runtime)
+        ensure_setup(runtime)
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

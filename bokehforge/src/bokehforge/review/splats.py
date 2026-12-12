@@ -17,12 +17,10 @@ from filelock import FileLock, Timeout
 
 from .splat_library import SplatLibrary, file_revision, read_object
 from .splat_models.prompt import EXAMPLE_PROMPTS, export_asset, prompt_request
-from .splat_models.runtime import ModelRuntime
 from .splat_render import SplatViews
 
 
-WORKER = Path(__file__).with_name("splat_models") / "worker.py"
-SETUP = WORKER.with_name("setup.py")
+GENERATOR = Path(__file__).with_name("splat_models") / "setup.py"
 ACTIVE = {"queued", "running", "stopping"}
 JOB_STATUSES = ACTIVE | {"completed", "failed", "cancelled", "interrupted"}
 
@@ -38,8 +36,11 @@ class Splats:
         self.events = events
         self.store = Path(getattr(args, "splat_store", None) or args.root / ".bokehforge/splats").expanduser().resolve()
         self.device_lock = args.root / ".bokehforge/splat-generation.lock"
-        self.runtime = ModelRuntime(self.store, getattr(args, "splat_model_archive", None),
-                                    getattr(args, "splat_model_python", None))
+        self.generator_args = ["--store", str(self.store)]
+        if archive := getattr(args, "splat_model_archive", None):
+            self.generator_args.append(str(archive.expanduser().resolve()))
+        if python := getattr(args, "splat_model_python", None):
+            self.generator_args.extend(["--python", str(python.expanduser().absolute())])
         paths = [path.expanduser().resolve() for path in getattr(args, "splat_root", None) or []]
         self.library = SplatLibrary(self.store, paths)
         self.views = SplatViews(getattr(args, "splat_media_python", None),
@@ -198,8 +199,6 @@ class Splats:
         log = self.store / "jobs" / f"{job['id']}.log"
         try:
             with FileLock(self.device_lock, timeout=0), log.open("a", encoding="utf-8", buffering=1) as stream:
-                if self.runtime.needs_setup():
-                    self._setup(job, stream)
                 self._generate(job, destination, stream)
         except Timeout as exc:
             raise RuntimeError("Another Stackroom server is generating splats in this workspace") from exc
@@ -209,11 +208,9 @@ class Splats:
         with TemporaryDirectory(prefix=".building-", dir=destination) as staging:
             output = Path(staging)
             request = output / "request.json"
-            atomic_json(request, {"job": {
-                "prompt": job["prompt"], "seed": job["seed"], "model_paths": self.runtime.job_settings(),
-            }})
-            if not self._run_process(job, [str(self.runtime.python), str(WORKER), str(request)],
-                                     output, log, "Preparing generation"):
+            atomic_json(request, {"job": {"prompt": job["prompt"], "seed": job["seed"]}})
+            command = [sys.executable, str(GENERATOR), *self.generator_args, "--generate", str(request)]
+            if not self._run_process(job, command, output, log, "Preparing generation"):
                 return
             with self.lock:
                 if job["status"] != "running":
@@ -231,20 +228,7 @@ class Splats:
                 self.last_asset = asset_id
                 self._state(job, status="completed", completed=1, last_asset=asset_id, stage="Asset saved")
 
-    def _setup(self, job, log):
-        self.runtime.archive.mkdir(parents=True, exist_ok=True)
-        try:
-            with FileLock(self.runtime.archive / ".stackroom-setup.lock", timeout=0):
-                if self.runtime.needs_setup():
-                    command = [sys.executable, str(SETUP), str(self.runtime.archive)]
-                    if not self.runtime.managed:
-                        command.extend(["--python", str(self.runtime.python)])
-                    self._run_process(job, command, self.runtime.archive, log, "Setting up splat generation")
-        except Timeout as exc:
-            raise RuntimeError("Another Stackroom server is setting up this model archive") from exc
-
     def _run_process(self, job, command, cwd, log, stage):
-        env = self.runtime.environment()
         with self.lock:
             if job["status"] != "running":
                 return False
@@ -252,7 +236,7 @@ class Splats:
             process = subprocess.Popen(
                 command, cwd=cwd, stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
-                env=env, start_new_session=os.name == "posix",
+                start_new_session=os.name == "posix",
             )
             self.process = process
         last_line = ""
