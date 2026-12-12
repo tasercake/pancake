@@ -1,6 +1,6 @@
 [package]
 name = "pancake-gui"
-version = "0.1.0"
+version = "0.7.2"
 edition = "2024"
 rust-version = "1.100"
 license = "GPL-3.0-or-later"
@@ -15,7 +15,7 @@ build = "src/windows_resources.rs"
 [dependencies]
 rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled"] }
 ureq = { version = "=3.5.2", default-features = false, features = ["rustls"] }
-pancake = { version = "=0.1.0", path = "../.." }
+pancake = { version = "=0.7.2", path = "../.." }
 pancake-ui = { version = "=0.1.0", path = "../pancake-ui" }
 pancake-workspace = { version = "=0.1.0", path = "../pancake-workspace" }
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg"] }
