@@ -5587,7 +5587,6 @@ dependencies = [
  "bytes",
  "cubecl",
  "cubecl-environment",
- "flate2",
  "getrandom 0.4.3",
  "glob",
  "image",
