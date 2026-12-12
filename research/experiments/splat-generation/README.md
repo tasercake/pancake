@@ -58,7 +58,13 @@ uv run --project bokehforge --frozen python research/experiments/splat-generatio
 Each numbered directory contains one standalone `source.ply`, its receipt,
 and the calibrated review cameras. The runner stops on a generation failure.
 Give an independent grader the [asset rubric](../../../bokehforge/docs/research/synth-asset-grading.md)
-and ten PLY paths in numeric order. Keep trial names out of the paths.
+and ten PLY paths in numeric order, each paired with its original prompt
+from [the fixed cases](macro-cases.json). Keep trial names out of the paths.
+Run [review.py](review.py) separately for each pair, passing one PLY
+and its required `--prompt`. Track each packet directory by input position.
+Each packet includes the full spiral, 64 views and two close-ups. The
+grader adapts inspection depth using that evidence and assesses every
+direction, including the underside.
 The grader locks all ten technical assessments, then follows the
 [blind trial protocol](../../../bokehforge/docs/research/synth-asset-grading.md#one-blind-trial-per-candidate).
 Only the grader that reserves a new trial spawns a fresh nested selector.
