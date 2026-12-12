@@ -40,7 +40,9 @@ from bokehforge.review.websocket import accept_websocket
 ROOT = Path(__file__).resolve().parents[3]
 STATIC = Path(splat_render.__file__).with_name("static")
 RENDER_SIZE = (1280, 1024)
-RUBRIC = "synth-asset-realism-v14"
+RUBRIC = "synth-asset-realism-v15"
+# The spiral and normalization are unchanged since v14. Reuse its blind pixels.
+BLIND_RENDER_VERSION = "synth-asset-realism-v14"
 VIEW_COUNT = 64
 VIDEO_FPS = 24
 FRAMES_PER_VIEW = 6
@@ -452,7 +454,7 @@ def prepare_lineup(candidate, packet, cache_root):
             view = json.loads(view_file.read_text())
             if type(view) is not int or not 1 <= view <= VIEW_COUNT:
                 raise ValueError("Invalid saved blind view. Do not redraw.")
-            synthetic = cache / f"{candidate}-{RUBRIC}-{view:03d}.png"
+            synthetic = cache / f"{candidate}-{BLIND_RENDER_VERSION}-{view:03d}.png"
             if not synthetic.exists():
                 with TemporaryDirectory(dir=cache) as temp:
                     path = Path(temp) / "candidate.png"
@@ -590,7 +592,7 @@ def technical_score(points):
     if points.keys() != {"faithfulness", *REALISM}:
         raise ValueError("Expected faithfulness and all five realism criteria")
     if any(type(v) is not int or v not in ANCHORS for v in points.values()):
-        raise ValueError("Choose a v14 anchor for every criterion")
+        raise ValueError(f"Choose a valid {RUBRIC} anchor for every criterion")
     scores = [points[k] for k in REALISM]
     mean = Fraction(sum(scores), len(scores))
     realism = (3 * min(scores) + mean) / 4

@@ -98,7 +98,7 @@ def trial(monkeypatch, tmp_path):
     return sheet, private
 
 
-def test_random_view_persists_across_cache_loss(trial, monkeypatch, tmp_path):
+def test_random_view_persists_across_rubric_changes_and_cache_loss(trial, monkeypatch, tmp_path):
     sheet, private = trial
     pool = tmp_path / "photos"
     pool.mkdir()
@@ -119,7 +119,8 @@ def test_random_view_persists_across_cache_loss(trial, monkeypatch, tmp_path):
 
     monkeypatch.setattr(review, "normalize_lineup_image", normalize)
     monkeypatch.setattr(review.SystemRandom, "randint", choose)
-    for cache in ["one", "one", "two"]:
+    for rubric, cache in [("synth-asset-realism-v14", "one"), (review.RUBRIC, "one"), (review.RUBRIC, "two")]:
+        monkeypatch.setattr(review, "RUBRIC", rubric)
         lineup = review.prepare_lineup(private.name, sheet.parent, tmp_path / cache)
         try:
             review.check_lineup(lineup)
