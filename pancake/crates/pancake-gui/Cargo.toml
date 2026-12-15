@@ -14,7 +14,7 @@ build = "src/windows_resources.rs"
 
 [dependencies]
 pancake-updater = { path = "../pancake-updater", version = "=0.1.0" }
-notify = "=8.2.2"
+notify = "=9.0.0"
 rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled"] }
 ureq = { version = "=3.5.2", default-features = false, features = ["rustls"] }
 pancake = { version = "=0.1.0", path = "../.." }
