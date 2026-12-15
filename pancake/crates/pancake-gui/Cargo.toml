@@ -16,7 +16,7 @@ build = "src/windows_resources.rs"
 pancake-updater = { path = "../pancake-updater", version = "=0.1.0" }
 notify = "=8.2.2"
 rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled"] }
-ureq = { version = "=3.5.2", default-features = false, features = ["rustls"] }
+ureq = { version = "=3.6.0", default-features = false, features = ["rustls"] }
 pancake = { version = "=0.1.0", path = "../.." }
 pancake-ui = { version = "=0.1.0", path = "../pancake-ui" }
 pancake-workspace = { version = "=0.1.0", path = "../pancake-workspace" }
