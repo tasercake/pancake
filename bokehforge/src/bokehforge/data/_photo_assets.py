@@ -38,7 +38,7 @@ NATIVE_MODELS = {
 
 def _client():
     client = session()
-    client.headers["User-Agent"] = f"{SYNTH_NAME} (https://github.com/tasercake/pancake)"
+    client.headers["User-Agent"] = f"{SYNTH_NAME} (https://github.com/bureauofmissingtools/pancake)"
     return client
 
 

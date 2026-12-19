@@ -564,7 +564,7 @@ export async function open(startup) {
                 case "clear-recent": void files.clearHistory(); break;
                 case "open-source-notices": window.open("./source.html", "_blank", "noopener,noreferrer"); break;
                 case "open-desktop-downloads":
-                    window.open("https://github.com/tasercake/pancake/releases/latest", "_blank", "noopener,noreferrer");
+                    window.open("https://github.com/bureauofmissingtools/pancake/releases/latest", "_blank", "noopener,noreferrer");
                     break;
                 case "export":
                     if (command.download_batch || (command.batch != null && batchFolder?.id === command.batch)) {

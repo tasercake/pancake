@@ -85,13 +85,13 @@
         },
         "scan_height": {
           "path": "fungi-cap-microdetail-height.png",
-          "url": "https://raw.githubusercontent.com/tasercake/pancake/65d69b56e457d1c70843c51a7071c124e41fa089/bokehforge/src/bokehforge/data/scan_detail/fungi-cap-microdetail-height.png",
+          "url": "https://raw.githubusercontent.com/bureauofmissingtools/pancake/65d69b56e457d1c70843c51a7071c124e41fa089/bokehforge/src/bokehforge/data/scan_detail/fungi-cap-microdetail-height.png",
           "size": 213534,
           "sha256": "035de0b00f35923fbb2d7d09b1d95568eb0ee8b5b78fbd57b579f877c8823f3f"
         },
         "scan_mask": {
           "path": "woodland_mushroom_scan-cap-mask.png",
-          "url": "https://raw.githubusercontent.com/tasercake/pancake/65d69b56e457d1c70843c51a7071c124e41fa089/bokehforge/src/bokehforge/data/scan_detail/woodland_mushroom_scan-cap-mask.png",
+          "url": "https://raw.githubusercontent.com/bureauofmissingtools/pancake/65d69b56e457d1c70843c51a7071c124e41fa089/bokehforge/src/bokehforge/data/scan_detail/woodland_mushroom_scan-cap-mask.png",
           "size": 3271,
           "sha256": "48bfc5f485e90a8f840e0131581c9c85114dbc67ab2c7b2c2334e13c80c59323"
         }
@@ -574,13 +574,13 @@
         },
         "scan_height": {
           "path": "fungi-cap-microdetail-height.png",
-          "url": "https://raw.githubusercontent.com/tasercake/pancake/65d69b56e457d1c70843c51a7071c124e41fa089/bokehforge/src/bokehforge/data/scan_detail/fungi-cap-microdetail-height.png",
+          "url": "https://raw.githubusercontent.com/bureauofmissingtools/pancake/65d69b56e457d1c70843c51a7071c124e41fa089/bokehforge/src/bokehforge/data/scan_detail/fungi-cap-microdetail-height.png",
           "size": 213534,
           "sha256": "035de0b00f35923fbb2d7d09b1d95568eb0ee8b5b78fbd57b579f877c8823f3f"
         },
         "scan_mask": {
           "path": "porcini_scan-cap-mask.png",
-          "url": "https://raw.githubusercontent.com/tasercake/pancake/65d69b56e457d1c70843c51a7071c124e41fa089/bokehforge/src/bokehforge/data/scan_detail/porcini_scan-cap-mask.png",
+          "url": "https://raw.githubusercontent.com/bureauofmissingtools/pancake/65d69b56e457d1c70843c51a7071c124e41fa089/bokehforge/src/bokehforge/data/scan_detail/porcini_scan-cap-mask.png",
           "size": 7133,
           "sha256": "acf4397c448719f1359e3295b52fc7a5a04158aa405cadf5ad5826f90790669b"
         }

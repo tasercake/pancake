@@ -1,6 +1,6 @@
 # Pancake engineering archive
 
-Browse the [complete archive at ff45cc8](https://github.com/tasercake/pancake/tree/ff45cc8920ce311d0b2e1dd74416ada9b6d1b9c9/pancake/docs/archive)
+Browse the [complete archive at ff45cc8](https://github.com/bureauofmissingtools/pancake/tree/ff45cc8920ce311d0b2e1dd74416ada9b6d1b9c9/pancake/docs/archive)
 for the implementation plan, qualification reports, and raw test results.
 For current build and test commands, see the [developer guide](../../DEVELOPING.md).
 
@@ -26,5 +26,5 @@ git show ff45cc8920ce311d0b2e1dd74416ada9b6d1b9c9:pancake/docs/archive/implement
 ```
 
 Some recorded paths predate the move to `docs/archive/`. See the
-[earlier directory layout](https://github.com/tasercake/pancake/tree/3163427396c8deadca123e72cb581c2ceb69044d/pancake/docs)
+[earlier directory layout](https://github.com/bureauofmissingtools/pancake/tree/3163427396c8deadca123e72cb581c2ceb69044d/pancake/docs)
 for those paths.

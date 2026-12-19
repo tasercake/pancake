@@ -179,7 +179,7 @@ def make_delta(tool_dir, base, full, patch):
 
 def archive_request(path):
     """Identify the publisher to the archive for both metadata and package reads."""
-    agent = 'Pancake-Release/1.0 (+https://github.com/tasercake/pancake)'
+    agent = 'Pancake-Release/1.0 (+https://github.com/bureauofmissingtools/pancake)'
     return Request(f'{ORIGIN}/{path}', headers={'User-Agent': agent})
 
 

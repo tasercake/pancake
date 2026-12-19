@@ -1,6 +1,6 @@
 # Build and publish Pancake Stacker packages
 
-In GitHub Actions, open **Pancake Stacker packages** and choose **Run workflow**. Select **prerelease** or **stable** on the default branch to publish. The default **build-only** mode uploads the packages to the Actions run. [Pancake Stacker packages workflow](https://github.com/tasercake/pancake/actions/workflows/pancake-release.yml)
+In GitHub Actions, open **Pancake Stacker packages** and choose **Run workflow**. Select **prerelease** or **stable** on the default branch to publish. The default **build-only** mode uploads the packages to the Actions run. [Pancake Stacker packages workflow](https://github.com/bureauofmissingtools/pancake/actions/workflows/pancake-release.yml)
 
 | Platform | Package | How to run |
 | --- | --- | --- |
@@ -17,7 +17,7 @@ When packaging repeatedly on an Apple Silicon Mac, pass `--target-dir "$PWD/targ
 ## Publish on GitHub
 
 Run `bash scripts/check.sh release-ready` from `pancake/` for a local preflight.
-Wait for the [Pancake workflow](https://github.com/tasercake/pancake/actions/workflows/pancake.yml)
+Wait for the [Pancake workflow](https://github.com/bureauofmissingtools/pancake/actions/workflows/pancake.yml)
 to pass on the exact default-branch commit. Publishing checks the latest push
 run once before creating a candidate. If it is pending or failed, follow the
 run link and resolve the issue before dispatching again. Build-only runs can
@@ -65,7 +65,7 @@ Follow the [desktop and browser build instructions](../DEVELOPING.md) from that 
 
 The combined Slint desktop build uses Slint's GPLv3 grant. Include the packaged notices when sharing binaries and keep the source links beside each download. To prepare a static browser bundle for distribution, use `bash scripts/build-web.sh --release` from the committed source tree.
 
-[v0.1.0](https://github.com/tasercake/pancake/releases/tag/v0.1.0) and [v0.2.0](https://github.com/tasercake/pancake/releases/tag/v0.2.0) used Rawler under LGPL 2.1. To rebuild with a modified Rawler, use the matching release source and locked registry sources. For v0.2.0, edit `pancake/vendor/rawler-0.8.0/` and rerun the release build. For v0.1.0, make a writable copy of [Rawler 0.8.0](https://static.crates.io/crates/rawler/rawler-0.8.0.crate) and point the `[patch.crates-io]` table in `pancake/Cargo.toml` at it before rebuilding. Cargo updates the lockfile for that local substitution.
+[v0.1.0](https://github.com/bureauofmissingtools/pancake/releases/tag/v0.1.0) and [v0.2.0](https://github.com/bureauofmissingtools/pancake/releases/tag/v0.2.0) used Rawler under LGPL 2.1. To rebuild with a modified Rawler, use the matching release source and locked registry sources. For v0.2.0, edit `pancake/vendor/rawler-0.8.0/` and rerun the release build. For v0.1.0, make a writable copy of [Rawler 0.8.0](https://static.crates.io/crates/rawler/rawler-0.8.0.crate) and point the `[patch.crates-io]` table in `pancake/Cargo.toml` at it before rebuilding. Cargo updates the lockfile for that local substitution.
 
 ## Host the browser app on Cloudflare Pages
 
@@ -73,8 +73,8 @@ After publishing a stable GitHub Release, the workflow uses GitHub's built-in `G
 
 The [Pages configuration](../infra/browser-pages.tf) adopts the live
 `pancake` project, its `pancake.penukonda.me` hostname, and its proxied
-DNS record. It uses the existing Cloudflare GitHub App authorization for
-`tasercake/pancake`.
+DNS record. Verify that the Cloudflare GitHub App has access to
+`bureauofmissingtools/pancake`.
 Pages serves the `public` directory from `pancake-web-release` with
 automatic production deployments. Preview deployments are disabled.
 
@@ -89,7 +89,7 @@ preload header for Early Hints alongside the preload in the HTML.
 
 The [Pancake project](https://app.infisical.com/organizations/b981c973-f95d-4b10-868f-b988ba5d6fd1/projects/secret-management/e53417c8-e23f-4138-857b-a95f9be8524f/overview) in the **Bureau of Missing Tools** organization (`missingtools`) holds the signing keys and Cloudflare token. The [shared action](../../.github/actions/pancake-secrets/action.yml) loads the full production environment from the root of `prod`. The initial `dev` copies contain the same live credentials. Protect both environments equally. Changes in one environment do not update the other.
 
-Set the repository variable `INFISICAL_IDENTITY_ID` to the ID of the **GitHub Actions - tasercake** machine identity. It has the Viewer role on Pancake. [GitHub OIDC](https://infisical.com/docs/documentation/platform/identities/oidc-auth/github) exchanges a GitHub job token for a five-minute Infisical token with audience `https://app.infisical.com`. The identity accepts manual runs on `main` started by `tasercake` in repositories owned by `tasercake`. Treat any matching workflow with OIDC permission as trusted with all Pancake credentials.
+Set the repository variable `INFISICAL_IDENTITY_ID` to the ID of the **GitHub Actions - tasercake** machine identity. It has the Viewer role on Pancake. [GitHub OIDC](https://infisical.com/docs/documentation/platform/identities/oidc-auth/github) exchanges a GitHub job token for a five-minute Infisical token with audience `https://app.infisical.com`. Verify that the identity accepts manual runs on `main` started by `tasercake` in `bureauofmissingtools/pancake`. The previous owner restriction excluded repositories owned by the organization. Treat any matching workflow with OIDC permission as trusted with all Pancake credentials.
 
 Keep the `pancake-release` and `pancake-infrastructure` GitHub environments restricted to `main`. GitHub still supplies its own short-lived `GITHUB_TOKEN` for repository operations. After rotating credentials, check the signing keys against the shipped public keys and verify Cloudflare access without publishing a release or applying infrastructure changes.
 

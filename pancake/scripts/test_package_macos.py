@@ -56,7 +56,7 @@ class MacDiskImageTests(unittest.TestCase):
         self.assertIn('href="x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension"', html)
         self.assertIn('href="https://support.apple.com/en-us/102445"', html)
         self.assertIn("Open Anyway", html)
-        self.assertIn("https://github.com/tasercake/pancake/releases", html)
+        self.assertIn("https://github.com/bureauofmissingtools/pancake/releases", html)
 
 
 class MacPackageTests(unittest.TestCase):

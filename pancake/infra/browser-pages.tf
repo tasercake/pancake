@@ -17,7 +17,7 @@ resource "cloudflare_pages_project" "browser" {
   source = {
     type = "github"
     config = {
-      owner                          = "tasercake"
+      owner                          = "bureauofmissingtools"
       repo_name                      = "pancake"
       production_branch              = local.browser_release_branch
       production_deployments_enabled = true

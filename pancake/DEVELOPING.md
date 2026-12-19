@@ -14,7 +14,7 @@ the toolchain pinned in [rust-toolchain.toml](rust-toolchain.toml).
 Clone the repository and build the desktop app and CLI.
 
 ```sh
-git clone https://github.com/tasercake/pancake.git
+git clone https://github.com/bureauofmissingtools/pancake.git
 cd pancake/pancake
 cargo build --locked --release --workspace --bins
 ```

@@ -6,7 +6,7 @@ Pancake Stacker is a free, open-source desktop app for focus stacking. Combine p
 
 ## Download Pancake Stacker
 
-**[Get the newest Pancake Stacker release](https://github.com/tasercake/pancake/releases)** and choose the file for your computer under **Assets**. The package names below show where the version number appears.
+**[Get the newest Pancake Stacker release](https://github.com/bureauofmissingtools/pancake/releases)** and choose the file for your computer under **Assets**. The package names below show where the version number appears.
 
 | Your computer | Download and launch |
 | --- | --- |

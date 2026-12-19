@@ -51,7 +51,7 @@ def source_links(repository, revision):
 def browser_licenses(payload, release):
     """Offer the browser sources and stage locked dependency notices for distribution."""
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=SOURCE, text=True).strip()
-    repository = os.environ.get("GITHUB_REPOSITORY", "tasercake/pancake")
+    repository = os.environ.get("GITHUB_REPOSITORY", "bureauofmissingtools/pancake")
     archive_url, instructions = source_links(repository, revision)
     notice_archive = payload / "dependency-notices.zip"
     if release:

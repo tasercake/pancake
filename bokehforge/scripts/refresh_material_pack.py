@@ -21,7 +21,7 @@ from bokehforge.data.download import save_json
 
 API = "https://api.polyhaven.com"
 LICENSE = "https://polyhaven.com/license"
-HEADERS = {"User-Agent": "Bokehforge Synth material pack refresh (https://github.com/tasercake/pancake)"}
+HEADERS = {"User-Agent": "Bokehforge Synth material pack refresh (https://github.com/bureauofmissingtools/pancake)"}
 OUTPUT = Path(__file__).resolve().parents[1] / "src/bokehforge/data/asset_packs/materials.json"
 STUDIO = (
     "Concrete/Cast Walls & Floors/Exposed Aggregate",

@@ -43,7 +43,7 @@ def download_verified(url, path, digest):
     if path.is_file() and model_runtime.sha256(path) == digest:
         return
     path.parent.mkdir(parents=True, exist_ok=True)
-    headers = {"User-Agent": "BokehForge/0.1 (photographic references; https://github.com/tasercake/pancake)"}
+    headers = {"User-Agent": "BokehForge/0.1 (photographic references; https://github.com/bureauofmissingtools/pancake)"}
     with TemporaryDirectory(dir=path.parent) as temp:
         pending = Path(temp) / path.name
         for attempt in range(3):

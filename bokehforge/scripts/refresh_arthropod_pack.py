@@ -20,7 +20,7 @@ from urllib.request import Request, urlopen
 PACK = Path(__file__).resolve().parents[1] / "src/bokehforge/data/asset_packs/arthropods.json"
 HEADERS = {
     "Accept-Encoding": "identity",
-    "User-Agent": "Bokehforge Synth arthropod pack catalog check (https://github.com/tasercake/pancake)",
+    "User-Agent": "Bokehforge Synth arthropod pack catalog check (https://github.com/bureauofmissingtools/pancake)",
 }
 
 

@@ -18,7 +18,7 @@ from bokehforge.data.download import save_json
 
 PACK = Path(__file__).resolve().parents[1] / "src/bokehforge/data/asset_packs/botany.json"
 API = "https://api.polyhaven.com"
-HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; Bokehforge Synth flora metadata refresh; +https://github.com/tasercake/pancake)"}
+HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; Bokehforge Synth flora metadata refresh; +https://github.com/bureauofmissingtools/pancake)"}
 
 
 def files(release):

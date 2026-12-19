@@ -1,6 +1,6 @@
 # Install Pancake Stacker
 
-Choose the newest release and expand **Assets** to find the download for your computer. For releases that offer ZIP downloads, follow the installation instructions linked from the release notes. [Pancake Stacker releases](https://github.com/tasercake/pancake/releases)
+Choose the newest release and expand **Assets** to find the download for your computer. For releases that offer ZIP downloads, follow the installation instructions linked from the release notes. [Pancake Stacker releases](https://github.com/bureauofmissingtools/pancake/releases)
 
 ## macOS (Apple Silicon)
 
@@ -12,7 +12,7 @@ To tell whether your Mac uses Apple Silicon, open **Apple menu → About This Ma
 
 ### If macOS blocks the first launch
 
-Pancake Stacker uses ad-hoc signing, so macOS may ask you to approve it. Confirm you downloaded it from [Pancake Stacker's GitHub Releases](https://github.com/tasercake/pancake/releases) before continuing.
+Pancake Stacker uses ad-hoc signing, so macOS may ask you to approve it. Confirm you downloaded it from [Pancake Stacker's GitHub Releases](https://github.com/bureauofmissingtools/pancake/releases) before continuing.
 
 1. Try opening Pancake Stacker from **Applications** once.
 2. Open **System Settings → Privacy & Security**, then scroll down to **Security**.
